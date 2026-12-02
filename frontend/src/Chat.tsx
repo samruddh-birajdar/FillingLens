@@ -1,23 +1,26 @@
-import { useState, useEffect, useRef } from 'react'
-import { supabase } from './lib/supabase'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DragEvent, ReactNode, RefObject } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import ReactMarkdown from 'react-markdown'
-import { ArrowUp, LogOut, SquarePen, FileText, Loader2, Copy, Check, RotateCcw, Upload, Trash2 } from 'lucide-react'
+import { ArrowUp, ChevronDown, LogOut, Square, Trash2, X } from 'lucide-react'
 import UploadModal from './UploadModal'
+import { supabase } from './lib/supabase'
+import { Reveal, Toast, glow } from './ui'
 
 const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
-const serif = "font-['Newsreader',Georgia,serif]"
-const sans = "font-['Instrument_Sans',system-ui,sans-serif]"
-const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B08D4C]'
+const UPLOAD_LIMIT_MS = 5 * 60 * 1000 // stop waiting on indexing after five minutes
+const ALLOWED = ['.pdf', '.htm', '.html', '.txt']
+const MAX_MB = 25
 
 type Doc = { id: number; name: string }
-
 type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   sources?: number[]
   error?: boolean
+  stopped?: boolean
   query?: string
+  fresh?: boolean // true only for an answer that just arrived, so it reveals once and never replays
 }
 
 const SUGGESTIONS = [
@@ -25,67 +28,289 @@ const SUGGESTIONS = [
   'What are the main risks it mentions?',
   'Which financial figures matter most here?',
 ]
+// Purely indicative: the backend reports no stages, so these lines advance on a timer.
+const STAGES = ['Searching the filing', 'Reading the relevant passages', 'Drafting the answer']
 
-function BrandMark({ size = 36, dark = false }: { size?: number; dark?: boolean }) {
-  return (
-    <div
-      style={{ width: size, height: size }}
-      className={`rounded-lg flex items-center justify-center ${serif} font-semibold italic ${
-        dark ? 'bg-[#0F1A2B] text-[#D9BE8A]' : 'bg-[#F5F6F8] text-[#0F1A2B]'
-      }`}
-    >
-      <span style={{ fontSize: size * 0.55 }}>F</span>
-    </div>
-  )
+const stoppedMsg = (q: string): ChatMessage => ({ role: 'assistant', content: 'Response stopped.', stopped: true, query: q })
+
+// Defined once so ReactMarkdown doesn't see new component identities on every render.
+const mdComponents = {
+  a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+    <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
+  ),
+  table: ({ children }: { children?: ReactNode }) => (
+    <div className="md-table scroll"><table>{children}</table></div>
+  ),
 }
+
+/* ───────────── small pieces ───────────── */
 
 function CopyButton({ text }: { text: string }) {
   const [done, setDone] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
   return (
     <button
+      type="button"
+      className="btn ghost sm"
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(text)
           setDone(true)
-          setTimeout(() => setDone(false), 1500)
+          clearTimeout(timer.current)
+          timer.current = setTimeout(() => setDone(false), 1500)
         } catch {}
       }}
-      className={`inline-flex items-center gap-1.5 text-xs text-[#6B7482] hover:text-[#0F1A2B] px-2 py-1 rounded-md ${ring}`}
     >
-      {done ? <Check size={13} /> : <Copy size={13} />}
       {done ? 'Copied' : 'Copy'}
     </button>
   )
 }
 
+function Sources({ ids }: { ids: number[] }) {
+  return (
+    <p className="mono cites">
+      <span className="mute">Sources</span>
+      {Array.from(new Set(ids)).map(id => (
+        <span key={id} title="Passage used for this answer" className="cite">chunk {id}</span>
+      ))}
+    </p>
+  )
+}
+
+function ThinkingIndicator() {
+  const [i, setI] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setI(n => Math.min(n + 1, STAGES.length - 1)), 2800)
+    return () => clearInterval(t)
+  }, [])
+  return (
+    <div className="amsg fade" role="status" aria-live="polite">
+      <p className="mono alabel">FilingLens</p>
+      <p className="working">
+        <i className="ping" aria-hidden />
+        <span key={i} className="fade">{STAGES[i]}…</span>
+      </p>
+      <div aria-hidden style={{ marginTop: 20, display: 'grid', gap: 10 }}>
+        <div className="skel" style={{ height: 12, width: '75%' }} />
+        <div className="skel" style={{ height: 12, width: '100%' }} />
+        <div className="skel" style={{ height: 12, width: '50%' }} />
+      </div>
+    </div>
+  )
+}
+
+function ConfirmDialog({ title, body, confirmLabel, busy, onConfirm, onCancel }: {
+  title: string; body: string; confirmLabel: string; busy: boolean; onConfirm: () => void; onCancel: () => void
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { cancelRef.current?.focus() }, [])
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [onCancel])
+  return (
+    <div className="scrim mid" onMouseDown={e => e.target === e.currentTarget && onCancel()}>
+      <div role="alertdialog" aria-modal="true" aria-label={title} className="dlg glass">
+        <h3 className="display h-sub">{title}</h3>
+        <p className="mute" style={{ marginTop: 10, overflowWrap: 'anywhere' }}>{body}</p>
+        <div className="dlg-actions">
+          <button ref={cancelRef} onClick={onCancel} className="btn">Cancel</button>
+          <button onClick={onConfirm} disabled={busy} className="btn primary">{busy ? 'Deleting…' : confirmLabel}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ───────────── composer (owns its own input state so typing never re-renders the thread) ───────────── */
+
+function Composer({ disabled, loading, onSend, onStop, inputRef }: {
+  disabled: boolean; loading: boolean; onSend: (t: string) => void; onStop: () => void
+  inputRef?: RefObject<HTMLTextAreaElement | null>
+}) {
+  const [value, setValue] = useState('')
+  const local = useRef<HTMLTextAreaElement>(null)
+  const ref = inputRef ?? local
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+  }, [value])
+
+  // Press "/" anywhere to jump to the composer.
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      const el = ref.current
+      const t = e.target as HTMLElement
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || !el || el.disabled || el.offsetParent === null) return
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable) return
+      e.preventDefault()
+      el.focus()
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
+
+  const submit = () => {
+    const t = value.trim()
+    if (!t || loading || disabled) return
+    onSend(t)
+    setValue('')
+  }
+
+  return (
+    <form onSubmit={e => { e.preventDefault(); submit() }} className="composer glass">
+      <textarea
+        ref={ref}
+        rows={1}
+        value={value}
+        disabled={disabled}
+        aria-label="Ask a question"
+        onChange={e => setValue(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
+        }}
+        placeholder={disabled ? 'Upload a document first' : 'Ask about this document…'}
+        className="scroll"
+      />
+      <div className="composer-foot">
+        {loading ? (
+          <button type="button" onClick={onStop} aria-label="Stop generating" className="btn">
+            <Square size={11} fill="currentColor" strokeWidth={1.8} /> Stop
+          </button>
+        ) : (
+          <button type="submit" aria-label="Send" disabled={!value.trim() || disabled} className="btn primary icon">
+            <ArrowUp size={16} strokeWidth={1.8} />
+          </button>
+        )}
+      </div>
+    </form>
+  )
+}
+
+/* ───────────── documents list (lives in the sheet) ───────────── */
+
+function DocList({ docs, loading, error, activeId, onSelect, onDelete, onRetry }: {
+  docs: Doc[]; loading: boolean; error: boolean; activeId: number | null
+  onSelect: (d: Doc) => void; onDelete: (d: Doc) => void; onRetry: () => void
+}) {
+  if (loading && docs.length === 0) {
+    return (
+      <div aria-busy="true" aria-label="Loading documents" role="status">
+        {[0, 1, 2].map(i => <div key={i} className="skel" style={{ height: 44, marginBottom: 10 }} />)}
+      </div>
+    )
+  }
+  if (error && docs.length === 0) {
+    return (
+      <div>
+        <p role="alert" className="note">Could not reach the backend, so your documents did not load.</p>
+        <button type="button" className="btn sm" style={{ marginTop: 14 }} onClick={onRetry}>Try again</button>
+      </div>
+    )
+  }
+  if (docs.length === 0) {
+    return (
+      <div style={{ paddingTop: 8 }}>
+        <p className="display h-sub">No documents yet.</p>
+        <p className="mute" style={{ marginTop: 8 }}>Upload a filing to start.</p>
+      </div>
+    )
+  }
+  return (
+    <ul className="ledger">
+      {docs.map(doc => {
+        const active = doc.id === activeId
+        return (
+          <li key={doc.id} className="row drow" onMouseMove={glow}>
+            <button type="button" className="pick" onClick={() => onSelect(doc)} aria-current={active ? 'true' : undefined}>
+              <i className="dot" aria-hidden />
+              <span className="name">{doc.name}</span>
+            </button>
+            <button type="button" className="btn ghost icon sm del" onClick={() => onDelete(doc)} aria-label={`Delete ${doc.name}`} title="Delete document">
+              <Trash2 size={15} strokeWidth={1.8} />
+            </button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/* ───────────── main ───────────── */
+
 export default function Chat({ session }: { session: Session }) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
-  const endRef = useRef<HTMLDivElement>(null)
-  const taRef = useRef<HTMLTextAreaElement>(null)
-
   const [docs, setDocs] = useState<Doc[]>([])
+  const [docsLoading, setDocsLoading] = useState(true)
+  const [docsError, setDocsError] = useState(false)
   const [activeDoc, setActiveDoc] = useState<Doc | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<Doc | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const [drag, setDrag] = useState(false)
+  const [dropName, setDropName] = useState('')
+  const dragDepth = useRef(0)
+
   const chats = useRef<Record<number, ChatMessage[]>>({})
+  const abortRef = useRef<AbortController | null>(null)
+  const pendingQuery = useRef('')
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const endRef = useRef<HTMLDivElement>(null)
+  const sheetRef = useRef<HTMLElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const aliveRef = useRef(true)
+  const live = useRef({ activeDoc, messages, loading })
+  useEffect(() => { live.current = { activeDoc, messages, loading } })
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
 
   const authHeaders = (): Record<string, string> =>
     session ? { Authorization: `Bearer ${session.access_token}` } : {}
 
+  // New answers scroll to their first line; pending ones scroll to the loader.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const last = messages[messages.length - 1]
+    if (last?.role === 'assistant' && !loading) {
+      scrollRef.current?.querySelector('[data-answer-start="true"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } else {
+      endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    }
   }, [messages, loading])
 
   useEffect(() => {
-    const el = taRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 160) + 'px'
-  }, [input])
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 4000)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // Esc closes the documents sheet, unless the delete dialog is open (that one closes itself first).
+  useEffect(() => {
+    if (!drawerOpen || pendingDelete) return
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') setDrawerOpen(false) }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [drawerOpen, pendingDelete])
+
+  // Move focus into the sheet when it opens and hand it back when it closes.
+  useEffect(() => {
+    if (!drawerOpen) return
+    const prev = document.activeElement as HTMLElement | null
+    sheetRef.current?.focus()
+    return () => prev?.focus?.()
+  }, [drawerOpen])
 
   const fetchDocs = async () => {
     try {
@@ -93,10 +318,14 @@ export default function Chat({ session }: { session: Session }) {
       if (!res.ok) throw new Error()
       const data: Doc[] = await res.json()
       setDocs(data)
+      setDocsError(false)
       setActiveDoc(prev => prev ?? data[0] ?? null)
       if (data.length === 0) setIsUploadModalOpen(true)
     } catch (e) {
       console.error('Failed to fetch docs', e)
+      setDocsError(true)
+    } finally {
+      setDocsLoading(false)
     }
   }
 
@@ -104,40 +333,76 @@ export default function Chat({ session }: { session: Session }) {
     if (session) fetchDocs()
   }, [session?.user.id])
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut()
-    setMessages([])
-    setDocs([])
-    setActiveDoc(null)
-    setIsUploadModalOpen(false)
-    chats.current = {}
+  const retryDocs = () => {
+    setDocsError(false)
+    setDocsLoading(true)
+    fetchDocs()
+  }
+
+  /* request lifecycle */
+
+  const cancelInflight = () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setLoading(false)
+  }
+
+  // Snapshot of the current thread; an unanswered question is closed off with a "stopped" note.
+  const settle = (): ChatMessage[] => {
+    const { messages: m, loading: l } = live.current
+    return l ? [...m, stoppedMsg(pendingQuery.current)] : m
+  }
+
+  const switchTo = (doc: Doc | null) => {
+    const cur = live.current.activeDoc
+    // Stored threads are no longer fresh, so coming back to them never replays the reveal.
+    if (cur) chats.current[cur.id] = settle().map(m => (m.fresh ? { ...m, fresh: false } : m))
+    cancelInflight()
+    setActiveDoc(doc)
+    setMessages(doc ? chats.current[doc.id] ?? [] : [])
   }
 
   const selectDoc = (doc: Doc) => {
-    if (doc.id === activeDoc?.id) return
-    if (activeDoc) chats.current[activeDoc.id] = messages
-    setActiveDoc(doc)
-    setMessages(chats.current[doc.id] ?? [])
+    setDrawerOpen(false)
+    if (doc.id !== activeDoc?.id) switchTo(doc)
   }
 
-  const handleDeleteDoc = async (e: React.MouseEvent, docId: number) => {
-    e.stopPropagation()
-    if (!confirm('Are you sure you want to delete this document?')) return
+  const newChat = () => {
+    setDrawerOpen(false)
+    cancelInflight()
+    setMessages([])
+    setToast('New chat started.')
+    composerRef.current?.focus()
+  }
 
+  const openUpload = () => {
+    setDrawerOpen(false)
+    setIsUploadModalOpen(true)
+  }
+
+  const closeDelete = useCallback(() => setPendingDelete(null), [])
+
+  const confirmDelete = async () => {
+    const doc = pendingDelete
+    if (!doc) return
+    setDeleting(true)
     try {
-      const res = await fetch(`${API}/documents/${docId}`, {
-        method: 'DELETE',
-        headers: authHeaders(),
-      })
+      const res = await fetch(`${API}/documents/${doc.id}`, { method: 'DELETE', headers: authHeaders() })
       if (!res.ok) throw new Error('Failed to delete')
-      
-      setDocs(prev => prev.filter(d => d.id !== docId))
-      if (activeDoc?.id === docId) {
-        setActiveDoc(null)
-        setMessages([])
+      delete chats.current[doc.id]
+      const rest = docs.filter(d => d.id !== doc.id)
+      setDocs(rest)
+      if (live.current.activeDoc?.id === doc.id) {
+        cancelInflight()
+        setActiveDoc(rest[0] ?? null)
+        setMessages(rest[0] ? chats.current[rest[0].id] ?? [] : [])
       }
-    } catch (err) {
-      alert('Error deleting document.')
+      setToast('Document deleted.')
+    } catch {
+      setToast("Couldn't delete that document. Please try again.")
+    } finally {
+      setDeleting(false)
+      setPendingDelete(null)
     }
   }
 
@@ -152,8 +417,11 @@ export default function Chat({ session }: { session: Session }) {
       if (!res.ok) throw new Error(`status ${res.status}`)
       const { job_id } = await res.json()
 
+      const started = Date.now()
       for (;;) {
         await new Promise(r => setTimeout(r, 1500))
+        if (!aliveRef.current) return // the page was closed while indexing
+        if (Date.now() - started > UPLOAD_LIMIT_MS) throw new Error('Indexing is taking longer than five minutes. Check the backend, then upload again.')
         const pr = await fetch(`${API}/upload/${job_id}`, { headers: authHeaders() })
         if (!pr.ok) throw new Error(`status ${pr.status}`)
         const job = await pr.json()
@@ -161,10 +429,9 @@ export default function Chat({ session }: { session: Session }) {
         if (job.status === 'error') throw new Error(job.error)
         if (job.status === 'done') {
           await fetchDocs()
-          if (activeDoc) chats.current[activeDoc.id] = messages
-          setActiveDoc({ id: job.filing_id, name: job.filename })
-          setMessages([])
+          switchTo({ id: job.filing_id, name: job.filename })
           setIsUploadModalOpen(false)
+          setToast('Document uploaded.')
           break
         }
       }
@@ -176,11 +443,47 @@ export default function Chat({ session }: { session: Session }) {
     }
   }
 
+  // A file dropped anywhere on the chat page uploads it. The dialog opens so progress is visible.
+  const dropFile = (file: File) => {
+    const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
+    setUploadError(null)
+    setIsUploadModalOpen(true)
+    if (!ALLOWED.includes(ext)) return setUploadError(`That file type isn't supported. Use ${ALLOWED.join(', ')}.`)
+    if (file.size > MAX_MB * 1024 * 1024) return setUploadError(`That file is over ${MAX_MB} MB.`)
+    setDropName(file.name)
+    handleFileUpload(file)
+  }
+
+  // The upload dialog has its own drop area, so page-level drops are ignored while it is open.
+  const hasFiles = (e: DragEvent<HTMLDivElement>) => e.dataTransfer.types.includes('Files')
+  const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e) || isUploadModalOpen || uploading) return
+    e.preventDefault()
+    dragDepth.current += 1
+    setDrag(true)
+  }
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDrag(false)
+  }
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    dragDepth.current = 0
+    setDrag(false)
+    if (isUploadModalOpen || uploading) return
+    const file = e.dataTransfer.files?.[0]
+    if (file) dropFile(file)
+  }
+
   const ask = async (text: string) => {
     const q = text.trim()
     if (!q || loading || !activeDoc) return
 
-    setInput('')
+    pendingQuery.current = q
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
     setMessages(prev => [...prev, { role: 'user', content: q }])
     setLoading(true)
 
@@ -192,16 +495,28 @@ export default function Chat({ session }: { session: Session }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ query: q, filing_id: activeDoc.id }),
+        signal: ctrl.signal,
       })
       if (!res.ok) return fail(`The server returned an error (${res.status}).`)
-      const data = await res.json()
-      if (typeof data.answer !== 'string') return fail('Unexpected response.')
-      setMessages(prev => [...prev, { role: 'assistant', content: data.answer, sources: data.sources }])
+      const data = await res.json().catch(() => null)
+      if (ctrl.signal.aborted) return // the user switched documents or pressed Stop meanwhile
+      if (!data || typeof data.answer !== 'string') return fail('The server sent a response that could not be read.')
+      setMessages(prev => [...prev, { role: 'assistant', content: data.answer, sources: data.sources, fresh: true }])
     } catch {
-      fail(`Could not reach the backend.`)
+      if (ctrl.signal.aborted) return
+      fail('Could not reach the backend.')
     } finally {
-      setLoading(false)
+      if (abortRef.current === ctrl) {
+        abortRef.current = null
+        setLoading(false)
+      }
     }
+  }
+
+  const stop = () => {
+    const q = pendingQuery.current
+    cancelInflight()
+    setMessages(prev => [...prev, stoppedMsg(q)])
   }
 
   const retry = (i: number, q: string) => {
@@ -209,14 +524,40 @@ export default function Chat({ session }: { session: Session }) {
     ask(q)
   }
 
-  const name = session.user.email?.split('@')[0] ?? ''
-  const initial = name.charAt(0).toUpperCase()
-  const hour = new Date().getHours()
-  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  const sideBody = (
+    <>
+      <div className="side-actions">
+        <button type="button" className="btn primary" onClick={newChat}>New chat</button>
+        <button type="button" className="btn" onClick={openUpload} disabled={uploading}>
+          {uploading ? 'Uploading…' : 'Upload document'}
+        </button>
+        <p className="mono mute" style={{ margin: '2px 2px 0' }}>or drop a file anywhere</p>
+      </div>
+      <div className="side-head">
+        <span>Documents</span>
+        {docs.length > 0 && <span className="mono">{docs.length}</span>}
+      </div>
+      <div className="side-list scroll">
+        <DocList docs={docs} loading={docsLoading} error={docsError} activeId={activeDoc?.id ?? null} onSelect={selectDoc} onDelete={setPendingDelete} onRetry={retryDocs} />
+      </div>
+      <div className="side-foot">
+        <p className="mute truncate" title={session.user.email ?? 'Guest session'}>{session.user.email ?? 'Guest session'}</p>
+        <button type="button" className="btn icon sm" onClick={() => supabase.auth.signOut()} aria-label="Sign out" title="Sign out">
+          <LogOut size={15} strokeWidth={1.8} />
+        </button>
+      </div>
+    </>
+  )
 
   return (
-    <div className={`flex h-full bg-[#F5F6F8] antialiased ${sans}`}>
+    <div className="chat" onDragEnter={onDragEnter} onDragOver={e => { if (hasFiles(e)) e.preventDefault() }} onDragLeave={onDragLeave} onDrop={onDrop}>
+      {drag && (
+        <div className="dropveil" aria-hidden>
+          <p className="display h-title">Drop the file to upload.</p>
+        </div>
+      )}
       <UploadModal
+        fileLabel={dropName}
         isOpen={isUploadModalOpen}
         error={uploadError}
         uploading={uploading}
@@ -228,266 +569,140 @@ export default function Chat({ session }: { session: Session }) {
         }}
       />
 
-      <aside className="hidden md:flex w-72 bg-[#0F1A2B] flex-col shrink-0">
-        <div className="px-6 pt-7 pb-6 flex items-center gap-3">
-          <BrandMark size={34} />
-          <span className={`${serif} text-white text-xl tracking-tight`}>FillingLens</span>
-        </div>
+      <aside className="side" aria-label="Documents">{sideBody}</aside>
 
-        <div className="px-4 space-y-2">
-          <button
-            onClick={() => setMessages([])}
-            className={`w-full flex items-center gap-2.5 text-slate-200 hover:text-white hover:bg-white/5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors border border-white/10 ${ring}`}
-          >
-            <SquarePen size={16} className="text-[#D9BE8A]" />
-            New chat
-          </button>
-          <button
-            onClick={() => setIsUploadModalOpen(true)}
-            disabled={uploading}
-            className={`w-full flex items-center gap-2.5 text-slate-200 hover:text-white hover:bg-white/5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors border border-white/10 disabled:opacity-60 ${ring}`}
-          >
-            <Upload size={16} className="text-[#D9BE8A]" />
-            Upload document
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 mt-8">
-          <p className="px-3 text-xs font-medium text-slate-500 mb-2">Documents</p>
-          {docs.map(doc => (
-            <div
-              key={doc.id}
-              className={`group w-full flex items-center justify-between rounded-lg text-sm mb-1 transition-colors border-l-2 ${ring} ${
-                activeDoc?.id === doc.id
-                  ? 'bg-white/[0.06] text-slate-100 border-[#B08D4C]'
-                  : 'text-slate-400 hover:bg-white/5 border-transparent'
-              }`}
-            >
-              <button
-                onClick={() => selectDoc(doc)}
-                className="flex-1 flex items-center gap-3 text-left px-3 py-2.5 min-w-0"
-              >
-                <FileText size={15} className={activeDoc?.id === doc.id ? 'text-[#D9BE8A] shrink-0' : 'opacity-50 shrink-0'} />
-                <span className="truncate">{doc.name}</span>
-              </button>
-              
-              <button
-                onClick={(e) => handleDeleteDoc(e, doc.id)}
-                className="p-2 mr-2 text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                title="Delete document"
-              >
-                <Trash2 size={15} />
-              </button>
-            </div>
-          ))}
-          {docs.length === 0 && !uploading && <p className="px-3 text-sm text-slate-500">Upload a file to start.</p>}
-        </div>
-
-        <div className="p-4 border-t border-white/10">
-          <div className="flex items-center gap-3 px-2 mb-3">
-            <div className="w-9 h-9 rounded-full bg-white/10 text-[#D9BE8A] flex items-center justify-center text-sm font-semibold">
-              {initial}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-white truncate">{name}</p>
-              <p className="text-xs text-slate-400 truncate">{session.user.email}</p>
-            </div>
-          </div>
-          <button
-            onClick={handleLogout}
-            className={`w-full flex items-center gap-2.5 text-slate-400 hover:text-white hover:bg-white/5 px-3 py-2 rounded-lg text-sm transition-colors ${ring}`}
-          >
-            <LogOut size={15} /> Log out
-          </button>
-        </div>
-      </aside>
-
-      <main className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 shrink-0 flex items-center justify-between gap-2 px-5 md:px-8 border-b border-[#E3E6EB] bg-[#F5F6F8]/90 backdrop-blur">
-          <div className="hidden md:flex items-center gap-2.5 min-w-0">
-            <FileText size={15} className="text-[#B08D4C] shrink-0" />
-            <span className="text-sm font-medium text-[#0F1A2B] truncate">{activeDoc ? activeDoc.name : 'No document selected'}</span>
+      <div className="chat-main">
+      <div ref={scrollRef} className="chat-scroll scroll">
+        <div className="chat-col">
+          <div className="chat-top">
+            <span className="mono mute truncate not-sm">{activeDoc ? activeDoc.name : 'No document selected'}</span>
+            <button type="button" className="docline only-sm" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog" aria-expanded={drawerOpen} aria-label="Open documents">
+              <span>{activeDoc ? activeDoc.name : 'No document selected'}</span>
+              <ChevronDown size={15} strokeWidth={1.8} />
+            </button>
           </div>
 
-          <div className="flex md:hidden items-center gap-1 w-full justify-between">
-            <select
-              value={activeDoc?.id ?? ''}
-              onChange={e => {
-                const d = docs.find(x => x.id === Number(e.target.value))
-                if (d) selectDoc(d)
-              }}
-              className="min-w-0 max-w-[11rem] truncate text-sm font-medium bg-transparent text-[#0F1A2B] rounded-lg py-1"
-            >
-              {docs.length === 0 && <option value="">No document</option>}
-              {docs.map(d => (
-                <option key={d.id} value={d.id}>{d.name}</option>
-              ))}
-            </select>
-            <div className="flex items-center">
-              <button onClick={() => setIsUploadModalOpen(true)} className={`p-2 rounded-lg text-[#0F1A2B] hover:bg-white ${ring}`}>
-                <Upload size={17} />
-              </button>
-              <button onClick={() => setMessages([])} className={`p-2 rounded-lg text-[#0F1A2B] hover:bg-white ${ring}`}>
-                <SquarePen size={17} />
-              </button>
-              <button onClick={handleLogout} className={`p-2 rounded-lg text-[#0F1A2B] hover:bg-white ${ring}`}>
-                <LogOut size={17} />
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <div className="flex-1 overflow-y-auto px-5 md:px-8">
-          <div className="max-w-3xl mx-auto py-10">
-            {!activeDoc ? (
-              <div className="text-center mt-32 text-[#6B7482] flex flex-col items-center">
-                <div className="w-16 h-16 rounded-2xl bg-white border border-[#E3E6EB] flex items-center justify-center mb-6">
-                  <Upload size={28} className="text-[#B08D4C]" />
-                </div>
-                <p className="text-lg font-medium text-[#0F1A2B] mb-2">No documents yet</p>
-                <p className="mb-6">Upload a financial filing to start researching.</p>
-                <button
-                  onClick={() => setIsUploadModalOpen(true)}
-                  className={`bg-[#0F1A2B] text-white px-6 py-3 rounded-lg font-medium hover:bg-[#1B2A42] transition-colors ${ring} focus-visible:ring-offset-2`}
-                >
-                  Upload document
-                </button>
+          {!activeDoc ? (
+            docsLoading ? (
+              <div aria-busy="true" role="status" aria-label="Loading documents">
+                <div className="skel" style={{ height: 52, width: '70%' }} />
+                <div className="skel" style={{ height: 18, width: '40%', marginTop: 20 }} />
               </div>
-            ) : messages.length === 0 ? (
-              <div className="pt-10 md:pt-20">
-                <div className="h-px w-14 bg-[#B08D4C] mb-8" />
-                <p className="text-[15px] text-[#6B7482] mb-3">
-                  {greeting}, {name}.
+            ) : docsError ? (
+              <div className="rise">
+                <h2 className="display h-title">The assistant is offline.</h2>
+                <p className="mute" style={{ marginTop: 14 }}>Start the backend, then try again.</p>
+                <p role="alert" className="note" style={{ marginTop: 24 }}>
+                  Could not reach the backend at <span className="mono">{API}</span>.
                 </p>
-                <h2 className={`${serif} text-4xl md:text-5xl font-medium text-[#0F1A2B] tracking-tight leading-[1.1]`}>
-                  What would you like to know about {activeDoc.name}?
-                </h2>
-                <p className="mt-5 text-[17px] text-[#6B7482] max-w-xl leading-relaxed">
-                  Answers come from the document and cite the passages they rely on, so you can check every figure.
-                </p>
-                <div className="mt-10 grid gap-3">
-                  {SUGGESTIONS.map(s => (
-                    <button
-                      key={s}
-                      onClick={() => ask(s)}
-                      className={`text-left bg-white border border-[#E3E6EB] hover:border-[#B08D4C] rounded-xl px-5 py-4 text-[15px] text-[#0F1A2B] transition-colors ${ring}`}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
+                <button type="button" className="btn" style={{ marginTop: 16 }} onClick={retryDocs}>Try again</button>
               </div>
             ) : (
-              <div className="space-y-10">
-                {messages.map((msg, i) =>
-                  msg.role === 'user' ? (
-                    <div key={i} className="flex justify-end">
-                      <div className="max-w-[85%] bg-[#0F1A2B] text-white rounded-2xl rounded-br-md px-5 py-3.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-                        {msg.content}
-                      </div>
-                    </div>
-                  ) : (
-                    <div key={i} className="flex gap-4">
-                      <div className="mt-1 w-7 h-7 shrink-0 rounded-md bg-[#0F1A2B] text-[#D9BE8A] flex items-center justify-center">
-                        <span className={`${serif} italic font-semibold text-sm`}>F</span>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        {msg.error ? (
-                          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3.5">
-                            <p className="text-[15px] text-red-800 leading-relaxed">{msg.content}</p>
-                            {msg.query && (
-                              <button
-                                onClick={() => retry(i, msg.query!)}
-                                className={`mt-2.5 inline-flex items-center gap-1.5 text-sm font-medium text-red-800 hover:underline rounded ${ring}`}
-                              >
-                                <RotateCcw size={13} /> Retry
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <div className={`prose prose-slate max-w-none prose-p:leading-[1.75] prose-p:text-[17px] prose-p:text-[#1B2536] prose-li:text-[17px] prose-li:text-[#1B2536] prose-strong:text-[#0F1A2B] prose-headings:font-medium prose-headings:text-[#0F1A2B] prose-a:text-[#8A6A2F] prose-table:text-sm ${serif}`}>
-                              <ReactMarkdown>{msg.content}</ReactMarkdown>
-                            </div>
-                            <div className="mt-5 pt-3 border-t border-[#E3E6EB] flex items-center gap-2 flex-wrap">
-                              {msg.sources && msg.sources.length > 0 && (
-                                <>
-                                  <span className="text-xs font-medium text-[#6B7482]">Sources</span>
-                                  {msg.sources.map(id => (
-                                    <span key={id} className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white text-[#0F1A2B] border border-[#E3E6EB] ${sans}`}>
-                                      <span className="w-1.5 h-1.5 rounded-full bg-[#B08D4C]" />
-                                      Chunk {id}
-                                    </span>
-                                  ))}
-                                </>
-                              )}
-                              <span className="ml-auto">
-                                <CopyButton text={msg.content} />
-                              </span>
-                            </div>
-                          </>
+              <div className="rise">
+                <h2 className="display h-title">No documents yet.</h2>
+                <p className="mute" style={{ marginTop: 14 }}>Upload a filing to start researching.</p>
+                <button type="button" className="btn primary" style={{ marginTop: 24 }} onClick={openUpload}>Upload document</button>
+              </div>
+            )
+          ) : messages.length === 0 ? (
+            <div>
+              <h2 className="display h-title rise">What do you want to know?</h2>
+              <div className="ledger" style={{ marginTop: 40 }}>
+                {SUGGESTIONS.map((s, i) => (
+                  <div key={s} className="row rise" style={{ ['--d' as string]: `${120 + i * 80}ms` }}>
+                    <button type="button" className="sugg" onMouseMove={glow} onClick={() => ask(s)}>{s}</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div role="log" aria-live="polite" className="thread">
+              {messages.map((msg, i) => {
+                const isLast = i === messages.length - 1
+                if (msg.role === 'user') {
+                  return <div key={i} className="umsg pop">{msg.content}</div>
+                }
+                return (
+                  <div key={i} data-answer-start={isLast ? 'true' : undefined} className="amsg fade">
+                    <p className="mono alabel">FilingLens</p>
+                    {msg.error || msg.stopped ? (
+                      <div role={msg.error ? 'alert' : 'status'} className={`note${msg.error ? '' : ' quiet'}`}>
+                        <p style={{ margin: 0 }}>{msg.content}</p>
+                        {msg.query && (
+                          <button type="button" onClick={() => retry(i, msg.query!)} className="link" style={{ marginTop: 8 }}>
+                            {msg.error ? 'Try again' : 'Ask again'}
+                          </button>
                         )}
                       </div>
-                    </div>
-                  )
-                )}
-
-                {loading && (
-                  <div className="flex gap-4">
-                    <div className="mt-1 w-7 h-7 shrink-0 rounded-md bg-[#0F1A2B] text-[#D9BE8A] flex items-center justify-center">
-                      <Loader2 size={14} className="motion-safe:animate-spin" />
-                    </div>
-                    <div className="flex-1 space-y-2.5 pt-2">
-                      <div className="h-3 w-3/4 rounded bg-[#E3E6EB] motion-safe:animate-pulse" />
-                      <div className="h-3 w-full rounded bg-[#E3E6EB] motion-safe:animate-pulse" />
-                      <div className="h-3 w-1/2 rounded bg-[#E3E6EB] motion-safe:animate-pulse" />
-                    </div>
+                    ) : (
+                      <>
+                        {/* While a reply is being revealed the visible text is hidden from screen readers; the full text is read once instead. */}
+                        <div aria-hidden={msg.fresh ? true : undefined}>
+                          <Reveal text={msg.content} animate={!!msg.fresh}>
+                            {shown => (
+                              <div className="md">
+                                <ReactMarkdown components={mdComponents}>{shown}</ReactMarkdown>
+                              </div>
+                            )}
+                          </Reveal>
+                        </div>
+                        {msg.fresh && <p className="sr-only">{msg.content}</p>}
+                        <div className="meta">
+                          {msg.sources && msg.sources.length > 0 && <Sources ids={msg.sources} />}
+                          <div className="meta-actions">
+                            {isLast && !loading && messages[i - 1]?.role === 'user' && (
+                              <button type="button" onClick={() => retry(i, messages[i - 1].content)} className="btn ghost sm">Regenerate</button>
+                            )}
+                            <CopyButton text={msg.content} />
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
-            <div ref={endRef} />
-          </div>
+                )
+              })}
+              {loading && <ThinkingIndicator />}
+            </div>
+          )}
+          <div ref={endRef} />
         </div>
+      </div>
 
-        <div className="shrink-0 px-5 md:px-8 pb-5 pt-2 bg-gradient-to-t from-[#F5F6F8] via-[#F5F6F8] to-transparent">
-          <div className="max-w-3xl mx-auto">
-            <form
-              onSubmit={e => {
-                e.preventDefault()
-                ask(input)
-              }}
-              className="flex items-end gap-2 bg-white border border-[#E3E6EB] rounded-2xl pl-5 pr-2 py-2 shadow-[0_8px_30px_-12px_rgba(15,26,43,0.25)] transition-shadow focus-within:border-[#B08D4C] focus-within:ring-2 focus-within:ring-[#B08D4C]/30"
-            >
-              <textarea
-                ref={taRef}
-                rows={1}
-                value={input}
-                onChange={e => setInput(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    ask(input)
-                  }
-                }}
-                disabled={!activeDoc}
-                placeholder={activeDoc ? 'Ask about revenue, margins, risks, segments…' : 'Upload a document first'}
-                className="flex-1 min-w-0 resize-none py-2.5 text-[16px] leading-6 text-[#0F1A2B] placeholder:text-[#9AA2AF] bg-transparent focus:outline-none disabled:opacity-50"
-              />
-              <button
-                type="submit"
-                disabled={loading || !input.trim() || !activeDoc}
-                className={`w-10 h-10 shrink-0 flex items-center justify-center rounded-xl bg-[#0F1A2B] text-[#D9BE8A] hover:bg-[#1B2A42] transition-colors disabled:bg-[#E3E6EB] disabled:text-[#9AA2AF] ${ring} focus-visible:ring-offset-2`}
-              >
-                <ArrowUp size={18} />
-              </button>
-            </form>
-            <p className="text-center text-xs text-[#9AA2AF] mt-3">
-              Enter to send, Shift+Enter for a new line. Check the cited passages before relying on a figure.
-            </p>
-          </div>
+      <div className="dock">
+        <div className="dock-in">
+          <Composer disabled={!activeDoc} loading={loading} onSend={ask} onStop={stop} inputRef={composerRef} />
+          <p className="cap" style={{ marginTop: 10, textAlign: 'center' }}>
+            Answers can contain errors. Check the cited passages before relying on a figure.
+          </p>
         </div>
-      </main>
+      </div>
+      </div>
+
+      {drawerOpen && (
+        <div className="sheet-scrim" onMouseDown={e => e.target === e.currentTarget && setDrawerOpen(false)}>
+          <aside ref={sheetRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Documents" className="sheet left glass">
+            <div className="sheet-head">
+              <button type="button" className="btn ghost icon sm" onClick={() => setDrawerOpen(false)} aria-label="Close documents">
+                <X size={16} strokeWidth={1.8} />
+              </button>
+            </div>
+            <div className="sheet-body">{sideBody}</div>
+          </aside>
+        </div>
+      )}
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this document?"
+          body={`"${pendingDelete.name}" and its chat history will be removed.`}
+          confirmLabel="Delete document"
+          busy={deleting}
+          onConfirm={confirmDelete}
+          onCancel={closeDelete}
+        />
+      )}
+
+      <Toast text={toast} lift />
     </div>
   )
-}
+} // Chat.tsx

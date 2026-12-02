@@ -1,23 +1,38 @@
-import { useState, useEffect } from 'react'
+import { Component, Suspense, lazy, useEffect, useState } from 'react'
+import type { CSSProperties, FormEvent, ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom'
 import { supabase } from './lib/supabase'
 import type { Session } from '@supabase/supabase-js'
-import { Eye, EyeOff, Loader2 } from 'lucide-react'
-import Chat from './Chat'
-import InvoiceReview from './InvoiceReview'
-import InvoiceDetail from './InvoiceDetail'
+import { Eye, EyeOff, LogOut } from 'lucide-react'
 
-const serif = "font-['Newsreader',Georgia,serif]"
-const sans = "font-['Instrument_Sans',system-ui,sans-serif]"
-const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B08D4C]'
+// Code-split: each page loads on demand, so first paint stays small.
+const Chat = lazy(() => import('./Chat'))
+const Overview = lazy(() => import('./Overview'))
+const InvoiceReview = lazy(() => import('./InvoiceReview'))
+const InvoiceDetail = lazy(() => import('./InvoiceDetail'))
 
-function BrandMark({ size = 36, dark = false }: { size?: number; dark?: boolean }) {
+const BRAND = 'FilingLens'
+
+const TABS = [
+  { key: 'overview', to: '/overview', long: 'Overview', short: 'Overview' },
+  { key: 'chat', to: '/chat', long: 'Document chat', short: 'Chat' },
+  { key: 'invoice', to: '/invoice', long: 'Invoice review', short: 'Invoices' },
+] as const
+
+const delay = (ms: number) => ({ ['--d' as string]: `${ms}ms` }) as CSSProperties
+
+/** A lens ring with a reading line: the filing under inspection. */
+function BrandMark({ size = 32 }: { size?: number }) {
   return (
-    <div style={{ width: size, height: size }} className={`rounded-lg flex items-center justify-center ${serif} font-semibold italic ${dark ? 'bg-[#0F1A2B] text-[#D9BE8A]' : 'bg-[#F5F6F8] text-[#0F1A2B]'}`}>
-      <span style={{ fontSize: size * 0.55 }}>F</span>
-    </div>
+    <svg aria-hidden width={size} height={size} viewBox="0 0 32 32" fill="none" style={{ flex: 'none' }}>
+      <rect x=".75" y=".75" width="30.5" height="30.5" rx="8" fill="#0D2030" stroke="#20394A" strokeWidth="1.5" />
+      <circle cx="16" cy="16" r="7" stroke="#48D6E8" strokeWidth="2" />
+      <path d="M11 16h10" stroke="#80BDE0" strokeWidth="2" strokeLinecap="round" />
+    </svg>
   )
 }
+
+/* ───────────────────────── Login ───────────────────────── */
 
 function Login() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
@@ -27,117 +42,226 @@ function Login() {
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
     setLoading(true)
     setMsg(null)
-    const { error } = mode === 'signup' ? await supabase.auth.signUp({ email, password }) : await supabase.auth.signInWithPassword({ email, password })
-    if (error) setMsg({ text: error.message, error: true })
-    else if (mode === 'signup') setMsg({ text: 'Account created. Confirm your email, then sign in.', error: false })
-    setLoading(false)
+    try {
+      const { error } =
+        mode === 'signup'
+          ? await supabase.auth.signUp({ email, password })
+          : await supabase.auth.signInWithPassword({ email, password })
+      if (error) setMsg({ text: error.message, error: true })
+      else if (mode === 'signup') setMsg({ text: 'Account created. Confirm your email, then sign in.', error: false })
+    } finally {
+      setLoading(false)
+    }
   }
 
-  // Each visitor gets their own temporary user, so demo data is isolated.
+  // Each visitor gets their own temporary user.
   // Requires "Allow anonymous sign-ins" enabled in the Supabase dashboard.
   const guestLogin = async () => {
     setLoading(true)
     setMsg(null)
-    const { error } = await supabase.auth.signInAnonymously()
-    if (error) setMsg({ text: error.message, error: true })
-    setLoading(false)
+    try {
+      const { error } = await supabase.auth.signInAnonymously()
+      if (error) setMsg({ text: error.message, error: true })
+    } finally {
+      setLoading(false)
+    }
   }
 
-  const inputCls = `w-full px-4 py-3 rounded-lg bg-white border border-[#E3E6EB] text-[15px] text-[#0F1A2B] placeholder:text-[#9AA2AF] transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B08D4C] focus:border-transparent`
-
   return (
-    <div className={`min-h-dvh grid lg:grid-cols-[1.1fr_1fr] bg-[#F5F6F8] ${sans}`}>
-      <div className="hidden lg:flex flex-col justify-between bg-[#0F1A2B] p-14 text-white" style={{ backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 39px, rgba(255,255,255,0.04) 39px, rgba(255,255,255,0.04) 40px)' }}>
-        <div className="flex items-center gap-3"><BrandMark /><span className={`${serif} text-xl tracking-tight`}>FillingLens</span></div>
-        <div>
-          <div className="h-px w-16 bg-[#B08D4C] mb-8" />
-          <h1 className={`${serif} text-5xl leading-[1.1] font-medium tracking-tight max-w-lg`}>Read the filing the way an analyst would.</h1>
-          <p className="mt-6 text-[17px] leading-relaxed text-slate-400 max-w-md">Ask in plain language. Every answer shows the passage it came from.</p>
-        </div>
-        <p className="text-sm text-slate-500">Built on SEC filings.</p>
-      </div>
-      <div className="flex items-center justify-center p-6 sm:p-12">
-        <div className="w-full max-w-sm">
-          <div className="lg:hidden flex items-center gap-3 mb-10"><BrandMark dark /><span className={`${serif} text-xl text-[#0F1A2B]`}>FillingLens</span></div>
-          <h2 className={`${serif} text-3xl font-medium text-[#0F1A2B] tracking-tight`}>{mode === 'signin' ? 'Welcome back' : 'Create your account'}</h2>
-          <p className="mt-2 text-[15px] text-[#6B7482]">{mode === 'signin' ? 'Sign in to continue your research.' : 'Takes ten seconds. No card needed.'}</p>
-          <form className="mt-8 space-y-3" onSubmit={submit}>
-            <input type="email" required placeholder="Email address" value={email} onChange={e => setEmail(e.target.value)} className={inputCls} />
-            <div className="relative">
-              <input type={show ? 'text' : 'password'} required placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} className={`${inputCls} pr-12`} />
-              <button type="button" onClick={() => setShow(s => !s)} className={`absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-md text-[#6B7482] hover:text-[#0F1A2B] ${ring}`}>{show ? <EyeOff size={16} /> : <Eye size={16} />}</button>
-            </div>
-            <button type="submit" disabled={loading} className={`w-full mt-2 bg-[#0F1A2B] hover:bg-[#1B2A42] text-white font-medium py-3 rounded-lg text-[15px] transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${ring} focus-visible:ring-offset-2`}>
-              {loading && <Loader2 size={15} className="motion-safe:animate-spin" />} {mode === 'signin' ? 'Sign in' : 'Create account'}
-            </button>
-          </form>
-
-          <div className="flex items-center gap-3 my-5">
-            <div className="h-px flex-1 bg-[#E3E6EB]" />
-            <span className="text-xs text-[#9AA2AF]">or</span>
-            <div className="h-px flex-1 bg-[#E3E6EB]" />
+    <div className="login">
+      <main className="login-grid">
+        <section className="login-hero">
+          <div className="login-brand rise">
+            <BrandMark size={36} />
+            <span className="display h-sub">{BRAND}</span>
           </div>
-          <button
-            type="button"
-            onClick={guestLogin}
-            disabled={loading}
-            className={`w-full bg-white border border-[#E3E6EB] text-[#0F1A2B] font-medium py-3 rounded-lg text-[15px] transition-colors disabled:opacity-60 flex items-center justify-center gap-2 hover:bg-[#F5F6F8] ${ring} focus-visible:ring-offset-2`}
-          >
-            {loading && <Loader2 size={15} className="motion-safe:animate-spin" />} Try the Guest mode, no signup
-          </button>
-          <p className="mt-2 text-xs text-[#9AA2AF] text-center">Demo data is temporary. Please don't upload real personal documents.</p>
+          <h1 className="display h-login rise" style={delay(80)}>
+            Read the filing the way an analyst would.
+          </h1>
+          <p className="read mute login-lede rise" style={delay(160)}>
+            Ask in plain language. Every answer shows the passage it came from.
+          </p>
 
-          <p className="mt-6 text-sm text-[#6B7482]">{mode === 'signin' ? 'New here?' : 'Already have an account?'}{' '}<button type="button" onClick={() => { setMode(m => (m === 'signin' ? 'signup' : 'signin')); setMsg(null) }} className={`font-medium text-[#0F1A2B] underline underline-offset-4 decoration-[#B08D4C] rounded ${ring}`}>{mode === 'signin' ? 'Create an account' : 'Sign in'}</button></p>
-          {msg && <p className={`mt-5 text-sm leading-relaxed ${msg.error ? 'text-red-700' : 'text-[#6B7482]'}`}>{msg.text}</p>}
+          <div className="sample rise" style={delay(260)}>
+            <p className="mono mute">Illustrative example</p>
+            <p className="q">What changed in operating margin versus last year?</p>
+            <p className="read">
+              Margin narrowed as cost of revenue grew faster than net sales, with the filing pointing to input costs and mix.
+            </p>
+            <p className="mono">
+              <span className="cite">chunk 14</span>
+              <span className="cite">chunk 15</span>
+            </p>
+          </div>
+        </section>
+
+        <div className="auth rise" style={delay(120)}>
+          <div role="tablist" aria-label="Authentication mode" className="tabs" data-i={mode === 'signin' ? 0 : 1}>
+            {(['signin', 'signup'] as const).map(m => (
+              <button
+                key={m}
+                id={`tab-${m}`}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                aria-controls="auth-panel"
+                onClick={() => {
+                  setMode(m)
+                  setMsg(null)
+                }}
+                className="tab"
+              >
+                {m === 'signin' ? 'Sign in' : 'Create account'}
+              </button>
+            ))}
+            <span aria-hidden className="tab-line" />
+          </div>
+
+          <div id="auth-panel" role="tabpanel" aria-labelledby={`tab-${mode}`}>
+            <div key={mode} className="rise" style={{ marginTop: 28 }}>
+              <h2 className="display h-sub">{mode === 'signin' ? 'Welcome back' : 'Create your account'}</h2>
+              <p className="mute" style={{ marginTop: 8 }}>
+                {mode === 'signin' ? 'Sign in to continue your research.' : 'Takes ten seconds. No card needed.'}
+              </p>
+            </div>
+
+            <form className="mt-6 space-y-4" onSubmit={submit}>
+              <div>
+                <label htmlFor="email" className="label">Email</label>
+                <input id="email" type="email" required autoComplete="email" placeholder="you@company.com" value={email} onChange={e => setEmail(e.target.value)} className="field" />
+              </div>
+              <div>
+                <label htmlFor="password" className="label">Password</label>
+                <div className="pw">
+                  <input id="password" type={show ? 'text' : 'password'} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder="At least 6 characters" value={password} onChange={e => setPassword(e.target.value)} className="field" />
+                  <button type="button" className="btn ghost icon sm" aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} onClick={() => setShow(s => !s)}>
+                    {show ? <EyeOff size={15} strokeWidth={1.8} /> : <Eye size={15} strokeWidth={1.8} />}
+                  </button>
+                </div>
+              </div>
+
+              {msg && (
+                <p role={msg.error ? 'alert' : 'status'} className={`note pop${msg.error ? '' : ' ok'}`}>
+                  {msg.text}
+                </p>
+              )}
+
+              <button type="submit" disabled={loading} className="btn primary block">
+                {loading ? (mode === 'signin' ? 'Signing in…' : 'Creating account…') : mode === 'signin' ? 'Sign in' : 'Create account'}
+              </button>
+            </form>
+
+            <div className="or mono" aria-hidden>or</div>
+
+            <button type="button" onClick={guestLogin} disabled={loading} className="btn block">
+              Try guest mode, no signup
+            </button>
+            <p className="cap" style={{ marginTop: 14 }}>Demo data is temporary. Please don't upload real personal documents.</p>
+          </div>
         </div>
+      </main>
+    </div>
+  )
+}
+
+/* ───────────────────────── Shell ───────────────────────── */
+
+function PageSkeleton() {
+  return (
+    <div className="page" role="status" aria-busy="true" aria-label="Loading">
+      <div className="skel" style={{ height: 40, width: 'min(420px, 70%)' }} />
+      <div style={{ marginTop: 32 }}>
+        {[0, 1, 2, 3].map(i => (
+          <div key={i} className="skel" style={{ height: 64, marginBottom: 10 }} />
+        ))}
       </div>
     </div>
   )
 }
 
-function NavButton({ to, label, active }: { to: string, label: string, active: boolean }) {
-  return (
-    <Link
-      to={to}
-      className={`px-4 py-2 rounded-lg text-sm font-medium transition ${active ? 'bg-[#F5F6F8] text-[#0F1A2B]' : 'text-[#6B7482] hover:bg-gray-50'} ${ring}`}
-    >
-      {label}
-    </Link>
-  )
+class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch(error: unknown) { console.error('UI error', error) }
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div className="state" role="alert">
+        <h2 className="display h-title">Something broke.</h2>
+        <p className="mute">This page hit an unexpected error. Reloading usually clears it.</p>
+        <button onClick={() => window.location.reload()} className="btn primary">Reload page</button>
+      </div>
+    )
+  }
 }
 
 function AppShell({ session }: { session: Session }) {
-  const location = useLocation()
-  const isInvoice = location.pathname.startsWith('/invoice')
+  const { pathname } = useLocation()
+  const onChat = /^\/chat(\/|$)/.test(pathname)
+
+  // Keep Chat mounted after the first visit so conversations survive tab switches.
+  const [chatVisited, setChatVisited] = useState(onChat)
+  useEffect(() => { if (onChat) setChatVisited(true) }, [onChat])
+  const showChat = chatVisited || onChat
+
+  const email = session.user.email
+  const activeKey = onChat ? 'chat' : /^\/invoice(\/|$)/.test(pathname) ? 'invoice' : 'overview'
 
   return (
-    <div className="flex flex-col h-dvh bg-[#F5F6F8]">
-      <div className="flex items-center justify-between px-6 py-3 bg-white border-b border-[#E3E6EB] shrink-0">
-        <div className="flex items-center gap-6">
-          <div className="flex items-center gap-2 font-semibold text-[#0F1A2B]">
-            <BrandMark size={24} /> FillingLens
-          </div>
-          <div className="flex gap-2">
-            <NavButton to="/chat" label="Document Chat" active={!isInvoice} />
-            <NavButton to="/invoice" label="Invoice Review" active={isInvoice} />
-          </div>
+    <div className="shell">
+      <header className="topbar">
+        <Link to="/" className="brand" aria-label={`${BRAND} home`}>
+          <BrandMark size={28} />
+          <span className="not-sm">{BRAND}</span>
+        </Link>
+        <nav aria-label="Primary" className="topnav">
+          {TABS.map(t => (
+            <Link key={t.key} to={t.to} className="navlink" aria-current={activeKey === t.key ? 'page' : undefined}>
+              <span className="not-sm">{t.long}</span>
+              <span className="only-sm">{t.short}</span>
+            </Link>
+          ))}
+        </nav>
+        <div className="top-right">
+          <span className="who mono not-sm" title={email ?? 'Guest session'}>
+            <span>{session.user.is_anonymous ? 'guest session' : email}</span>
+          </span>
+          <button type="button" className="btn ghost icon sm" onClick={() => supabase.auth.signOut()} aria-label="Sign out" title={`Sign out ${email ?? 'of guest session'}`}>
+            <LogOut size={15} strokeWidth={1.8} />
+          </button>
         </div>
-        {session.user.is_anonymous && (
-          <span className="text-xs text-[#6B7482]">Demo session</span>
+      </header>
+
+      <main className="relative min-h-0 flex-1">
+        {showChat && (
+          <div className={onChat ? 'h-full' : 'hidden'}>
+            <ErrorBoundary>
+              <Suspense fallback={<PageSkeleton />}>
+                <Chat session={session} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
         )}
-      </div>
-      <div className="flex-1 overflow-hidden">
-        <Routes>
-          <Route path="/chat" element={<Chat session={session} />} />
-          <Route path="/invoice" element={<div className="h-full overflow-y-auto"><InvoiceReview /></div>} />
-          <Route path="/invoice/:id" element={<div className="h-full overflow-y-auto"><InvoiceDetail /></div>} />
-          <Route path="*" element={<Navigate to="/invoice" replace />} />
-        </Routes>
-      </div>
+        {!onChat && (
+          <ErrorBoundary key={pathname}>
+            <Suspense fallback={<PageSkeleton />}>
+              {/* Each invoice page owns its own scrolling, so it gets a full-height box here. */}
+              <div className="fade h-full">
+                <Routes>
+                  <Route path="/overview" element={<Overview />} />
+                  <Route path="/invoice" element={<InvoiceReview />} />
+                  <Route path="/invoice/:id" element={<InvoiceDetail />} />
+                  <Route path="*" element={<Navigate to="/overview" replace />} />
+                </Routes>
+              </div>
+            </Suspense>
+          </ErrorBoundary>
+        )}
+      </main>
     </div>
   )
 }
@@ -147,12 +271,22 @@ export default function App() {
   const [ready, setReady] = useState(false)
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => { setSession(session); setReady(true) })
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => setSession(session))
+      .catch(() => setSession(null)) // a failed lookup falls through to the login screen instead of an unhandled rejection
+      .finally(() => setReady(true))
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => setSession(session))
     return () => subscription.unsubscribe()
   }, [])
 
-  if (!ready) return <div className="min-h-dvh bg-[#F5F6F8]" />
+  if (!ready) {
+    return (
+      <div className="boot">
+        <BrandMark size={44} />
+      </div>
+    )
+  }
   if (!session) return <Login />
 
   // The whole shell sits inside BrowserRouter so routes and nav links share one router.
@@ -161,4 +295,4 @@ export default function App() {
       <AppShell session={session} />
     </BrowserRouter>
   )
-}
+} // App.tsx

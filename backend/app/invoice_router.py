@@ -152,32 +152,35 @@ def reject_invoice(invoice_id: int):
 def load_sample():
     db = SessionLocal()
     try:
-        # Use absolute path to find the PDF
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) # backend/
+        # 1. CHECK FOR DUPLICATE
+        existing = db.query(Invoice).filter(Invoice.file_hash == "sample_fixed_hash").first()
+        if existing:
+            return {"message": "Sample already loaded", "invoice_id": existing.id}
+
+        # 2. Use absolute path to find the PDF
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         sample_pdf_path = os.path.join(base_dir, "test_invoice.pdf")
         
         if not os.path.exists(sample_pdf_path):
-             raise HTTPException(404, "test_invoice.pdf not found. Run generate_test_invoice.py first.")
+             raise HTTPException(404, "test_invoice.pdf not found.")
 
-        # Read the PDF
+        # 3. Read the PDF
         with open(sample_pdf_path, "rb") as f:
             file_bytes = f.read()
             
         unique_filename = f"sample_{uuid.uuid4().hex}.pdf"
         
-        # Ensure uploads folder exists in the backend folder
         uploads_dir = os.path.join(base_dir, "uploads")
         os.makedirs(uploads_dir, exist_ok=True)
         file_path = os.path.join(uploads_dir, unique_filename)
         
-        # Save the file
         with open(file_path, "wb") as f:
             f.write(file_bytes)
 
-        # Create the database record
+        # 4. Create the record with a FIXED hash
         new_invoice = Invoice(
             user_id="demo_user",
-            file_hash=str(uuid.uuid4()),
+            file_hash="sample_fixed_hash",  # <--- THIS IS THE FIX
             vendor_name="Bharat Logistics",
             gst_number="22AAAAA0000A1Z5",
             subtotal=45000.00,
@@ -185,7 +188,7 @@ def load_sample():
             total=53100.00,
             status=InvoiceStatus.NEEDS_REVIEW,
             reasons=["Amount ₹53100.00 exceeds the ₹50000.00 threshold. Manager approval required."],
-            file_path=f"uploads/{unique_filename}" # Store relative path for the URL
+            file_path=f"uploads/{unique_filename}"
         )
         db.add(new_invoice)
         db.flush()
@@ -204,7 +207,6 @@ def load_sample():
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         db.close()
-
 
 @router.get("/invoices/uploads/{filename}")  # Add /invoices here
 def get_uploaded_file(filename: str):

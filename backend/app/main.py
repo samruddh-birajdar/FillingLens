@@ -24,8 +24,6 @@ from fastapi.responses import FileResponse
 # Add this:
 from fastembed import TextEmbedding
 # Load the model locally when the server starts
-# Remove this:
-# local_embedder = SentenceTransformer('all-MiniLM-L6-v2')
 
 # Add this:
 local_embedder = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")

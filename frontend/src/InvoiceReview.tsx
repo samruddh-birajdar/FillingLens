@@ -1,144 +1,217 @@
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Upload, FileText, CheckCircle, AlertTriangle } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowDown, ArrowRight, ArrowUp, RefreshCw } from 'lucide-react'
+import { StatusBadge, STATUS_META, STATUS_ORDER, inr, toNum } from './lib/invoice'
+import type { Invoice, InvoiceStatus } from './lib/invoice'
+import { summarize } from './lib/findings'
+import { DeskLayer, DeskNotices, UploadActions, computeStats, useInvoiceDesk, API } from './lib/desk'
+import { Toast, glow } from './ui'
 
-const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
+type Filter = 'ALL' | InvoiceStatus
+type SortKey = 'queue' | 'high' | 'low' | 'vendor'
 
-type Invoice = {
-  id: number
-  vendor: string
-  total: number
-  status: 'READY' | 'NEEDS_REVIEW' | 'REJECTED'
-  reasons: string[]
+const SORTS: { key: SortKey; label: string }[] = [
+  { key: 'queue', label: 'Newest first' },
+  { key: 'high', label: 'Amount: high to low' },
+  { key: 'low', label: 'Amount: low to high' },
+  { key: 'vendor', label: 'Vendor A–Z' },
+]
+
+const TABS: { key: Filter; label: string }[] = [
+  { key: 'ALL', label: 'All' },
+  ...STATUS_ORDER.map(s => ({ key: s as Filter, label: STATUS_META[s].label })),
+]
+
+const TONE: Record<InvoiceStatus, 'ok' | 'warn' | 'bad'> = { READY: 'ok', NEEDS_REVIEW: 'warn', REJECTED: 'bad' }
+const LAST_KEY = 'filinglens:last-invoice'
+const remember = (id: number | string) => { try { sessionStorage.setItem(LAST_KEY, String(id)) } catch {} }
+const recall = () => { try { return sessionStorage.getItem(LAST_KEY) } catch { return null } }
+
+function Row({ inv, selected }: { inv: Invoice; selected: boolean }) {
+  const vendor = (inv.vendor ?? '').toString().trim()
+  const sm = summarize(inv.reasons)
+  const reason = sm.findings[0]?.text ?? ''
+  const n = sm.findings.length
+  return (
+    <li
+      className="row ir-tr"
+      data-tone={inv.status in TONE ? TONE[inv.status] : 'dim'}
+      data-flag={inv.status === 'NEEDS_REVIEW' ? '' : undefined}
+      data-selected={selected ? '' : undefined}
+      onMouseMove={glow}
+    >
+      <div className="c c-id">
+        <span className="idv mono">#{inv.id}</span>
+        <span className="sub">{n === 0 ? 'No findings' : `${n} ${n === 1 ? 'finding' : 'findings'}`}</span>
+      </div>
+      <div className="c c-vendor">
+        <Link to={`/invoice/${inv.id}`} className="vn ir-link" onClick={() => remember(inv.id)} aria-current={selected ? 'true' : undefined}>
+          {vendor || 'Unknown vendor'}
+        </Link>
+        <span className="sub" title={reason}>{reason || '\u00a0'}</span>
+      </div>
+      <div className="c c-amt">
+        <span className="av">{inr(inv.total)}</span>
+        <span className="sub over">{sm.over !== null && sm.over > 0 ? `+${inr(sm.over)} over limit` : '\u00a0'}</span>
+      </div>
+      <div className="c c-st">
+        <StatusBadge status={inv.status} size="sm" />
+        <span className="sub">{sm.requirement ?? '\u00a0'}</span>
+      </div>
+      <div className="c c-act">
+        <Link to={`/invoice/${inv.id}`} className="btn ghost sm ir-inspect" onClick={() => remember(inv.id)} tabIndex={-1} aria-hidden>
+          Inspect <ArrowRight size={14} strokeWidth={1.8} />
+        </Link>
+      </div>
+    </li>
+  )
+}
+
+function Th({ label, sort, asc, desc, onClick, right }: { label: string; sort: SortKey; asc?: SortKey; desc?: SortKey; onClick: () => void; right?: boolean }) {
+  const active = sort === asc || sort === desc
+  return (
+    <button type="button" className={`th${right ? ' r' : ''}`} onClick={onClick} aria-sort={active ? (sort === desc ? 'descending' : 'ascending') : 'none'} data-active={active ? '' : undefined}>
+      {label}
+      {active && (sort === desc ? <ArrowDown size={12} strokeWidth={2} /> : <ArrowUp size={12} strokeWidth={2} />)}
+    </button>
+  )
 }
 
 export default function InvoiceReview() {
-  const [loading, setLoading] = useState(false)
-  const [invoices, setInvoices] = useState<Invoice[]>([])
-  const [message, setMessage] = useState('')
-  const navigate = useNavigate()
+  const desk = useInvoiceDesk()
+  const { invoices, listState } = desk
+  const [params, setParams] = useSearchParams()
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<SortKey>('queue')
+  const [selected] = useState(recall)
 
-  const fetchInvoices = async () => {
-    try {
-      const res = await fetch(`${API}/invoices/list`)
-      const data = await res.json()
-      setInvoices(data)
-    } catch (err) {
-      console.error(err)
-    }
-  }
+  // The status filter lives in the URL, so the Overview can link straight to "Needs review".
+  const raw = params.get('status')
+  const filter: Filter = raw && (STATUS_ORDER as string[]).includes(raw) ? (raw as InvoiceStatus) : 'ALL'
+  const setFilter = (f: Filter) => setParams(f === 'ALL' ? {} : { status: f }, { replace: true })
 
+  const stats = useMemo(() => computeStats(invoices), [invoices])
+  const counts: Record<Filter, number> = { ALL: stats.n, READY: stats.by.READY.n, NEEDS_REVIEW: stats.by.NEEDS_REVIEW.n, REJECTED: stats.by.REJECTED.n }
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = invoices.filter(inv => {
+      if (filter !== 'ALL' && inv.status !== filter) return false
+      if (!q) return true
+      return String(inv.vendor ?? '').toLowerCase().includes(q) || String(inv.id).includes(q)
+    })
+    if (sort === 'vendor') list.sort((a, b) => String(a.vendor ?? '').localeCompare(String(b.vendor ?? '')))
+    else if (sort === 'high') list.sort((a, b) => (toNum(b.total) ?? 0) - (toNum(a.total) ?? 0))
+    else if (sort === 'low') list.sort((a, b) => (toNum(a.total) ?? 0) - (toNum(b.total) ?? 0))
+    return list
+  }, [invoices, filter, query, sort])
+
+  // Coming back from an invoice, the row you opened is highlighted and scrolled into view once.
+  const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
-    fetchInvoices()
-  }, [])
+    if (scrolled || !selected || visible.length === 0) return
+    document.querySelector('.ir-tr[data-selected]')?.scrollIntoView({ block: 'center' })
+    setScrolled(true)
+  }, [visible, selected, scrolled])
 
-  const handleLoadSample = async () => {
-    setLoading(true)
-    try {
-      const res = await fetch(`${API}/invoices/load-sample`, { method: 'POST' })
-      if (!res.ok) throw new Error('Failed to load sample')
-      await fetchInvoices()
-      setMessage('Sample invoice loaded successfully!')
-    } catch (err) {
-      setMessage('Failed to load sample.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    setLoading(true)
-    setMessage('')
-    const formData = new FormData()
-    formData.append('file', file)
-
-    try {
-      const res = await fetch(`${API}/invoices/upload`, { method: 'POST', body: formData })
-      const data = await res.json()
-      
-      if (!res.ok) throw new Error(data.detail || 'Upload failed')
-      
-      await fetchInvoices()
-      setMessage(`Invoice processed: ${data.status}`)
-    } catch (err: any) {
-      setMessage(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const filtering = filter !== 'ALL' || query.trim() !== ''
+  const loading = listState === 'loading'
+  const offline = listState === 'error' && invoices.length === 0
+  const empty = listState === 'ready' && invoices.length === 0
 
   return (
-    <div style={{ padding: 40, maxWidth: 1000, margin: '0 auto', fontFamily: 'system-ui' }}>
-      <h1 style={{ fontSize: 32, fontWeight: 600, color: '#0F1A2B', marginBottom: 10 }}>Invoice Review</h1>
-      <p style={{ color: '#6B7482', marginBottom: 30 }}>Review supplier invoices before they hit your books.</p>
+    <div className="ir scroll" {...desk.dropProps}>
+      <DeskLayer desk={desk} />
+      <div className="ir-wrap">
+        <header className="ir-head">
+          <div>
+            <h1 className="display ir-title">Invoice register</h1>
+            <p className="mono mute" style={{ marginTop: 4 }}>
+              {loading ? 'Loading the queue…' : offline ? 'Queue unavailable' : `${stats.n} ${stats.n === 1 ? 'invoice' : 'invoices'}, ${stats.by.NEEDS_REVIEW.n} awaiting review`}
+            </p>
+          </div>
+          {!offline && <UploadActions desk={desk} />}
+        </header>
 
-      <div style={{ 
-        border: '2px dashed #E3E6EB', borderRadius: 12, padding: 50, 
-        textAlign: 'center', background: '#F5F6F8', marginBottom: 30 
-      }}>
-        <Upload size={40} style={{ color: '#B08D4C', marginBottom: 16 }} />
-        <h3 style={{ fontSize: 18, marginBottom: 8 }}>Drag & drop an invoice here</h3>
-        <p style={{ color: '#6B7482', marginBottom: 16 }}>or click to browse files</p>
-        
-        <input 
-          type="file" 
-          accept=".pdf" 
-          onChange={handleFileUpload} 
-          style={{ display: 'none' }} 
-          id="file-upload" 
-        />
-        <label htmlFor="file-upload" style={{ 
-          background: '#0F1A2B', color: 'white', padding: '10px 20px', 
-          borderRadius: 8, cursor: 'pointer', display: 'inline-block' 
-        }}>
-          {loading ? 'Processing...' : 'Upload Invoice'}
-        </label>
-      </div>
+        <DeskNotices desk={desk} />
 
-      <div style={{ textAlign: 'center', marginBottom: 40 }}>
-        <button 
-          onClick={handleLoadSample} 
-          disabled={loading}
-          style={{ background: 'transparent', border: 'none', color: '#B08D4C', textDecoration: 'underline', cursor: 'pointer', fontSize: 14 }}
-        >
-          Want to see how it works? Load Sample Invoice
-        </button>
-      </div>
+        {offline && (
+          <div style={{ marginTop: 32, maxWidth: 520 }}>
+            <h2 className="display h-sub">The assistant is offline.</h2>
+            <p className="mute" style={{ marginTop: 8 }}>Start the backend, then try again.</p>
+            <p role="alert" className="note bad" style={{ marginTop: 16 }}>
+              Could not reach the backend at <span className="mono">{API}</span>.
+            </p>
+            <button type="button" className="btn" style={{ marginTop: 16 }} onClick={desk.retry}>Try again</button>
+          </div>
+        )}
 
-      {message && <p style={{ textAlign: 'center', color: '#16a34a', marginBottom: 20 }}>{message}</p>}
+        {loading && (
+          <div role="status" aria-busy="true" aria-label="Loading invoices" className="ir-tbl" style={{ marginTop: 24 }}>
+            {[0, 1, 2, 3, 4, 5].map(i => <div key={i} className="skel" style={{ height: 52, margin: 10 }} />)}
+          </div>
+        )}
 
-      <h2 style={{ fontSize: 20, fontWeight: 600, color: '#0F1A2B', marginBottom: 16 }}>Your Queue ({invoices.length})</h2>
-      
-      <div style={{ background: 'white', borderRadius: 12, border: '1px solid #E3E6EB', overflow: 'hidden' }}>
-        {invoices.length === 0 ? (
-          <div style={{ padding: 30, textAlign: 'center', color: '#6B7482' }}>No invoices yet.</div>
-        ) : (
-          invoices.map((inv) => (
-            <button 
-              key={inv.id} 
-              onClick={() => navigate(`/invoice/${inv.id}`)}
-              style={{ 
-                width: '100%', textAlign: 'left', padding: 20, borderBottom: '1px solid #E3E6EB', 
-                display: 'flex', justifyContent: 'space-between', alignItems: 'center', 
-                cursor: 'pointer', background: 'transparent' 
-              }}
-            >
-              <div>
-                <div style={{ fontWeight: 600, color: '#0F1A2B' }}>{inv.vendor}</div>
-                <div style={{ fontSize: 14, color: '#6B7482' }}>₹{inv.total}</div>
+        {empty && (
+          <div className="ir-panel" style={{ marginTop: 24, maxWidth: 560 }}>
+            <h2 className="display h-sub">No invoices yet.</h2>
+            <p className="mute" style={{ marginTop: 8 }}>Upload a PDF, or drop one anywhere on this page. Load the sample invoice to see how review works.</p>
+          </div>
+        )}
+
+        {!offline && !loading && !empty && (
+          <section className="ir-tbl" aria-label="Invoice register" style={{ marginTop: 24 }}>
+            <div className="queue-bar">
+              <div className="ftabs" role="group" aria-label="Filter by status">
+                {TABS.map(t => (
+                  <button key={t.key} type="button" className="ftab" aria-pressed={filter === t.key} onClick={() => setFilter(t.key)}>
+                    {t.label}
+                    <span className="mono">{counts[t.key]}</span>
+                  </button>
+                ))}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {inv.status === 'READY' && <span style={{ color: '#16a34a', display: 'flex', alignItems: 'center', gap: 5 }}><CheckCircle size={16}/> Ready</span>}
-                {inv.status === 'NEEDS_REVIEW' && <span style={{ color: '#d97706', display: 'flex', alignItems: 'center', gap: 5 }}><AlertTriangle size={16}/> Needs Review</span>}
-                {inv.status === 'REJECTED' && <span style={{ color: '#dc2626', display: 'flex', alignItems: 'center', gap: 5 }}><FileText size={16}/> Rejected</span>}
+              <div className="queue-tools">
+                <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search vendor or invoice #" aria-label="Search invoices" className="field sm" />
+                <select value={sort} onChange={e => setSort(e.target.value as SortKey)} aria-label="Sort invoices" className="field sm">
+                  {SORTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                </select>
+                <button type="button" onClick={desk.refresh} disabled={desk.refreshing} aria-label="Refresh queue" aria-busy={desk.refreshing} title="Refresh queue" className="btn icon sm">
+                  <RefreshCw size={15} strokeWidth={1.8} className={desk.refreshing ? 'spin' : undefined} />
+                </button>
               </div>
-            </button>
-          ))
+            </div>
+
+            <p className="sr-only" aria-live="polite">{`${visible.length} of ${invoices.length} invoices shown`}</p>
+
+            {visible.length === 0 ? (
+              <div style={{ padding: '36px 20px' }}>
+                <p className="display h-sub">No invoices match.</p>
+                <p className="mute" style={{ marginTop: 8 }}>Try a different search or status.</p>
+                {filtering && (
+                  <button type="button" className="link" style={{ marginTop: 16 }} onClick={() => { setFilter('ALL'); setQuery('') }}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="ir-cols">
+                  <Th label="Invoice" sort={sort} asc="queue" onClick={() => setSort('queue')} />
+                  <Th label="Vendor" sort={sort} asc="vendor" onClick={() => setSort('vendor')} />
+                  <Th label="Amount" sort={sort} asc="low" desc="high" right onClick={() => setSort(sort === 'high' ? 'low' : 'high')} />
+                  <span className="th">Status</span>
+                  <span className="th" aria-hidden />
+                </div>
+                <ul className="ledger" style={{ borderTop: 0 }}>
+                  {visible.map(inv => <Row key={inv.id} inv={inv} selected={String(inv.id) === selected} />)}
+                </ul>
+              </>
+            )}
+          </section>
         )}
       </div>
+
+      <Toast text={desk.notice && !desk.notice.error ? desk.notice.text : null} />
     </div>
   )
 }
