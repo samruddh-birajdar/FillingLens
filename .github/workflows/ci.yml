@@ -34,3 +34,9 @@ jobs:
       run: |
         cd backend
         uv run pytest tests/ -v -s
+          - name: Run Tests
+        env:
+          DATABASE_URL: postgresql://user:password@localhost:5432/testdb
+          # Add any other required env vars here (e.g., GEMINI_API_KEY, etc.)
+        run: |
+          pytest
