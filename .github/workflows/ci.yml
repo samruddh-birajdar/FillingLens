@@ -10,6 +10,21 @@ jobs:
   test-backend:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: testdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
     - uses: actions/checkout@v4
 
@@ -27,16 +42,9 @@ jobs:
         uv sync
 
     - name: Run Pytest (Unit & Integration)
-      env:
-        DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       run: |
         cd backend
+        export DATABASE_URL="postgresql://test:test@localhost:5432/testdb"
+        export GEMINI_API_KEY="${{ secrets.GEMINI_API_KEY }}"
+        export GROQ_API_KEY="${{ secrets.GROQ_API_KEY }}"
         uv run pytest tests/ -v -s
-          - name: Run Tests
-        env:
-          DATABASE_URL: postgresql://user:password@localhost:5432/testdb
-          # Add any other required env vars here (e.g., GEMINI_API_KEY, etc.)
-        run: |
-          pytest
