@@ -1,7 +1,9 @@
 ```markdown
 # FilingLens
 
-![FilingLens Architecture](./docs/filinglens-architecture.svg)
+<p align="center">
+  <img src="docs/fillinglens-architecture.svg" alt="FillingLens architecture" width="100%">
+</p>
 
 **Intelligent Invoice & Document Processing for FinTech**
 
