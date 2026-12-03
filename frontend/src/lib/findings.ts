@@ -75,7 +75,20 @@ const REQUIREMENT: Record<FindingKind, string | null> = {
   other: null,
 }
 
+const ACTION: Record<FindingKind, string> = {
+  threshold: 'Get manager approval, then approve or reject',
+  math: 'Check the figures against the PDF, then decide',
+  vendor: 'Confirm the vendor, or leave it rejected',
+  gst: 'Confirm the GST number, or leave it rejected',
+  'manual-rejected': 'No action needed',
+  'manual-approved': 'No action needed',
+  pass: 'No action needed',
+  other: 'Review the invoice and decide',
+}
+
 export type Summary = {
+  /** What the reviewer should do next. */
+  action: string
   findings: Finding[]
   primary: Finding | null
   requirement: string | null
@@ -90,6 +103,7 @@ export function summarize(reasons: unknown): Summary {
   return {
     findings,
     primary,
+    action: primary ? ACTION[primary.kind] : ACTION.other,
     requirement: primary ? REQUIREMENT[primary.kind] : null,
     over: t ? Math.round((t.amount - t.limit) * 100) / 100 : null,
   }

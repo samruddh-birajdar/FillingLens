@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent, ReactNode, RefObject } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import ReactMarkdown from 'react-markdown'
-import { ArrowUp, ChevronDown, LogOut, Square, Trash2, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, LogOut, Square, Trash2, X, Mic, Volume2 } from 'lucide-react'
 import UploadModal from './UploadModal'
 import { supabase } from './lib/supabase'
 import { Reveal, Toast, glow } from './ui'
+import { useVoice } from './hooks/useVoice'
 
 const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
-const UPLOAD_LIMIT_MS = 5 * 60 * 1000 // stop waiting on indexing after five minutes
+const UPLOAD_LIMIT_MS = 5 * 60 * 1000
 const ALLOWED = ['.pdf', '.htm', '.html', '.txt']
 const MAX_MB = 25
 
@@ -20,7 +21,7 @@ type ChatMessage = {
   error?: boolean
   stopped?: boolean
   query?: string
-  fresh?: boolean // true only for an answer that just arrived, so it reveals once and never replays
+  fresh?: boolean
 }
 
 const SUGGESTIONS = [
@@ -28,12 +29,10 @@ const SUGGESTIONS = [
   'What are the main risks it mentions?',
   'Which financial figures matter most here?',
 ]
-// Purely indicative: the backend reports no stages, so these lines advance on a timer.
 const STAGES = ['Searching the filing', 'Reading the relevant passages', 'Drafting the answer']
 
 const stoppedMsg = (q: string): ChatMessage => ({ role: 'assistant', content: 'Response stopped.', stopped: true, query: q })
 
-// Defined once so ReactMarkdown doesn't see new component identities on every render.
 const mdComponents = {
   a: ({ href, children }: { href?: string; children?: ReactNode }) => (
     <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
@@ -124,15 +123,22 @@ function ConfirmDialog({ title, body, confirmLabel, busy, onConfirm, onCancel }:
   )
 }
 
-/* ───────────── composer (owns its own input state so typing never re-renders the thread) ───────────── */
+/* ───────────── composer (with voice) ───────────── */
 
-function Composer({ disabled, loading, onSend, onStop, inputRef }: {
+function Composer({ disabled, loading, onSend, onStop, inputRef, voice }: {
   disabled: boolean; loading: boolean; onSend: (t: string) => void; onStop: () => void
   inputRef?: RefObject<HTMLTextAreaElement | null>
+  voice: ReturnType<typeof useVoice>
 }) {
   const [value, setValue] = useState('')
   const local = useRef<HTMLTextAreaElement>(null)
   const ref = inputRef ?? local
+
+  useEffect(() => {
+    if (voice.transcript) {
+      setValue(voice.transcript)
+    }
+  }, [voice.transcript])
 
   useEffect(() => {
     const el = ref.current
@@ -140,20 +146,6 @@ function Composer({ disabled, loading, onSend, onStop, inputRef }: {
     el.style.height = 'auto'
     el.style.height = Math.min(el.scrollHeight, 180) + 'px'
   }, [value])
-
-  // Press "/" anywhere to jump to the composer.
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      const el = ref.current
-      const t = e.target as HTMLElement
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || !el || el.disabled || el.offsetParent === null) return
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable) return
-      e.preventDefault()
-      el.focus()
-    }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [])
 
   const submit = () => {
     const t = value.trim()
@@ -168,17 +160,31 @@ function Composer({ disabled, loading, onSend, onStop, inputRef }: {
         ref={ref}
         rows={1}
         value={value}
-        disabled={disabled}
+        disabled={disabled || voice.isListening}
         aria-label="Ask a question"
         onChange={e => setValue(e.target.value)}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
         }}
-        placeholder={disabled ? 'Upload a document first' : 'Ask about this document…'}
+        placeholder={disabled ? 'Upload a document first' : voice.isListening ? 'Listening…' : 'Ask about this document…'}
         className="scroll"
       />
       <div className="composer-foot">
-        {loading ? (
+        <button 
+          type="button" 
+          onClick={voice.isListening ? voice.stopListening : voice.startListening} 
+          className={`btn icon ${voice.isListening ? 'primary' : 'ghost'}`}
+          title={voice.isListening ? 'Stop recording' : 'Start recording'}
+          disabled={disabled || loading}
+        >
+          {voice.isListening ? <Square size={16} fill="currentColor" /> : <Mic size={16} strokeWidth={2} />}
+        </button>
+        
+        {voice.isListening ? (
+           <button type="button" onClick={() => { voice.stopListening(); submit(); }} className="btn primary icon" title="Send voice message">
+             <ArrowUp size={16} strokeWidth={1.8} />
+           </button>
+        ) : loading ? (
           <button type="button" onClick={onStop} aria-label="Stop generating" className="btn">
             <Square size={11} fill="currentColor" strokeWidth={1.8} /> Stop
           </button>
@@ -192,7 +198,7 @@ function Composer({ disabled, loading, onSend, onStop, inputRef }: {
   )
 }
 
-/* ───────────── documents list (lives in the sheet) ───────────── */
+/* ───────────── documents list ───────────── */
 
 function DocList({ docs, loading, error, activeId, onSelect, onDelete, onRetry }: {
   docs: Doc[]; loading: boolean; error: boolean; activeId: number | null
@@ -216,8 +222,8 @@ function DocList({ docs, loading, error, activeId, onSelect, onDelete, onRetry }
   if (docs.length === 0) {
     return (
       <div style={{ paddingTop: 8 }}>
-        <p className="display h-sub">No documents yet.</p>
-        <p className="mute" style={{ marginTop: 8 }}>Upload a filing to start.</p>
+        <p className="display h-sub" style={{ fontSize: '1rem' }}>No documents yet.</p>
+        <p className="mute" style={{ marginTop: 4, fontSize: '13px' }}>Upload a filing to start.</p>
       </div>
     )
   }
@@ -244,6 +250,7 @@ function DocList({ docs, loading, error, activeId, onSelect, onDelete, onRetry }
 /* ───────────── main ───────────── */
 
 export default function Chat({ session }: { session: Session }) {
+  const voice = useVoice()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [docs, setDocs] = useState<Doc[]>([])
@@ -280,7 +287,6 @@ export default function Chat({ session }: { session: Session }) {
   const authHeaders = (): Record<string, string> =>
     session ? { Authorization: `Bearer ${session.access_token}` } : {}
 
-  // New answers scroll to their first line; pending ones scroll to the loader.
   useEffect(() => {
     const last = messages[messages.length - 1]
     if (last?.role === 'assistant' && !loading) {
@@ -296,7 +302,6 @@ export default function Chat({ session }: { session: Session }) {
     return () => clearTimeout(t)
   }, [toast])
 
-  // Esc closes the documents sheet, unless the delete dialog is open (that one closes itself first).
   useEffect(() => {
     if (!drawerOpen || pendingDelete) return
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') setDrawerOpen(false) }
@@ -304,7 +309,6 @@ export default function Chat({ session }: { session: Session }) {
     return () => window.removeEventListener('keydown', h)
   }, [drawerOpen, pendingDelete])
 
-  // Move focus into the sheet when it opens and hand it back when it closes.
   useEffect(() => {
     if (!drawerOpen) return
     const prev = document.activeElement as HTMLElement | null
@@ -339,15 +343,12 @@ export default function Chat({ session }: { session: Session }) {
     fetchDocs()
   }
 
-  /* request lifecycle */
-
   const cancelInflight = () => {
     abortRef.current?.abort()
     abortRef.current = null
     setLoading(false)
   }
 
-  // Snapshot of the current thread; an unanswered question is closed off with a "stopped" note.
   const settle = (): ChatMessage[] => {
     const { messages: m, loading: l } = live.current
     return l ? [...m, stoppedMsg(pendingQuery.current)] : m
@@ -355,7 +356,6 @@ export default function Chat({ session }: { session: Session }) {
 
   const switchTo = (doc: Doc | null) => {
     const cur = live.current.activeDoc
-    // Stored threads are no longer fresh, so coming back to them never replays the reveal.
     if (cur) chats.current[cur.id] = settle().map(m => (m.fresh ? { ...m, fresh: false } : m))
     cancelInflight()
     setActiveDoc(doc)
@@ -420,7 +420,7 @@ export default function Chat({ session }: { session: Session }) {
       const started = Date.now()
       for (;;) {
         await new Promise(r => setTimeout(r, 1500))
-        if (!aliveRef.current) return // the page was closed while indexing
+        if (!aliveRef.current) return
         if (Date.now() - started > UPLOAD_LIMIT_MS) throw new Error('Indexing is taking longer than five minutes. Check the backend, then upload again.')
         const pr = await fetch(`${API}/upload/${job_id}`, { headers: authHeaders() })
         if (!pr.ok) throw new Error(`status ${pr.status}`)
@@ -443,7 +443,6 @@ export default function Chat({ session }: { session: Session }) {
     }
   }
 
-  // A file dropped anywhere on the chat page uploads it. The dialog opens so progress is visible.
   const dropFile = (file: File) => {
     const ext = '.' + (file.name.split('.').pop() ?? '').toLowerCase()
     setUploadError(null)
@@ -454,7 +453,6 @@ export default function Chat({ session }: { session: Session }) {
     handleFileUpload(file)
   }
 
-  // The upload dialog has its own drop area, so page-level drops are ignored while it is open.
   const hasFiles = (e: DragEvent<HTMLDivElement>) => e.dataTransfer.types.includes('Files')
   const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (!hasFiles(e) || isUploadModalOpen || uploading) return
@@ -499,7 +497,7 @@ export default function Chat({ session }: { session: Session }) {
       })
       if (!res.ok) return fail(`The server returned an error (${res.status}).`)
       const data = await res.json().catch(() => null)
-      if (ctrl.signal.aborted) return // the user switched documents or pressed Stop meanwhile
+      if (ctrl.signal.aborted) return
       if (!data || typeof data.answer !== 'string') return fail('The server sent a response that could not be read.')
       setMessages(prev => [...prev, { role: 'assistant', content: data.answer, sources: data.sources, fresh: true }])
     } catch {
@@ -531,7 +529,7 @@ export default function Chat({ session }: { session: Session }) {
         <button type="button" className="btn" onClick={openUpload} disabled={uploading}>
           {uploading ? 'Uploading…' : 'Upload document'}
         </button>
-        <p className="mono mute" style={{ margin: '2px 2px 0' }}>or drop a file anywhere</p>
+        <p className="mono mute" style={{ marginTop: 4, fontSize: '11px' }}>or drop a file anywhere</p>
       </div>
       <div className="side-head">
         <span>Documents</span>
@@ -605,13 +603,23 @@ export default function Chat({ session }: { session: Session }) {
               </div>
             )
           ) : messages.length === 0 ? (
-            <div>
-              <h2 className="display h-title rise">What do you want to know?</h2>
-              <div className="ledger" style={{ marginTop: 40 }}>
+            <div className="chat-empty rise">
+              <h2 className="display" style={{ fontSize: 'clamp(1.8rem, 3vw, 2.4rem)', letterSpacing: '-0.03em', marginBottom: 32 }}>
+                What do you want to know?
+              </h2>
+              <div className="chat-suggestions">
                 {SUGGESTIONS.map((s, i) => (
-                  <div key={s} className="row rise" style={{ ['--d' as string]: `${120 + i * 80}ms` }}>
-                    <button type="button" className="sugg" onMouseMove={glow} onClick={() => ask(s)}>{s}</button>
-                  </div>
+                  <button
+                    key={s}
+                    type="button"
+                    className="sugg-row"
+                    onMouseMove={glow}
+                    onClick={() => ask(s)}
+                    style={{ ['--d' as string]: `${120 + i * 80}ms` }}
+                  >
+                    <span>{s}</span>
+                    <span className="sugg-arrow">→</span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -636,7 +644,6 @@ export default function Chat({ session }: { session: Session }) {
                       </div>
                     ) : (
                       <>
-                        {/* While a reply is being revealed the visible text is hidden from screen readers; the full text is read once instead. */}
                         <div aria-hidden={msg.fresh ? true : undefined}>
                           <Reveal text={msg.content} animate={!!msg.fresh}>
                             {shown => (
@@ -653,6 +660,16 @@ export default function Chat({ session }: { session: Session }) {
                             {isLast && !loading && messages[i - 1]?.role === 'user' && (
                               <button type="button" onClick={() => retry(i, messages[i - 1].content)} className="btn ghost sm">Regenerate</button>
                             )}
+                            
+                            <button 
+                              type="button" 
+                              onClick={() => voice.isSpeaking ? voice.stopSpeaking() : voice.speak(msg.content)} 
+                              className={`btn ghost sm ${voice.isSpeaking ? 'primary' : ''}`}
+                              title={voice.isSpeaking ? 'Stop speaking' : 'Listen to this answer'}
+                            >
+                              {voice.isSpeaking ? <Square size={13} fill="currentColor" /> : <Volume2 size={14} />}
+                            </button>
+
                             <CopyButton text={msg.content} />
                           </div>
                         </div>
@@ -670,7 +687,14 @@ export default function Chat({ session }: { session: Session }) {
 
       <div className="dock">
         <div className="dock-in">
-          <Composer disabled={!activeDoc} loading={loading} onSend={ask} onStop={stop} inputRef={composerRef} />
+          <Composer 
+            disabled={!activeDoc} 
+            loading={loading} 
+            onSend={ask} 
+            onStop={stop} 
+            inputRef={composerRef} 
+            voice={voice}
+          />
           <p className="cap" style={{ marginTop: 10, textAlign: 'center' }}>
             Answers can contain errors. Check the cited passages before relying on a figure.
           </p>

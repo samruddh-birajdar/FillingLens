@@ -6,6 +6,7 @@ import type { Invoice, InvoiceStatus } from './lib/invoice'
 import { summarize } from './lib/findings'
 import { DeskLayer, DeskNotices, UploadActions, computeStats, useInvoiceDesk, API } from './lib/desk'
 import { Toast, glow } from './ui'
+import Dashboard from './Dashboard.tsx'
 
 type Filter = 'ALL' | InvoiceStatus
 type SortKey = 'queue' | 'high' | 'low' | 'vendor'
@@ -77,6 +78,37 @@ function Th({ label, sort, asc, desc, onClick, right }: { label: string; sort: S
   )
 }
 
+function InvoiceReviewSkeleton() {
+  return (
+    <div className="ir-tbl ir-rise" role="status" aria-busy="true" aria-label="Loading invoices">
+      <div className="ir-card-h">
+        <div className="skel" style={{ width: 120, height: 20 }} />
+        <div className="skel" style={{ width: 80, height: 16 }} />
+      </div>
+      <div className="queue-bar">
+        <div style={{ display: 'flex', gap: 22 }}>
+          {[1, 2, 3].map(i => <div key={i} className="skel" style={{ width: 60, height: 28 }} />)}
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <div className="skel" style={{ width: 200, height: 36 }} />
+          <div className="skel" style={{ width: 140, height: 36 }} />
+        </div>
+      </div>
+      <ul className="ledger" style={{ borderTop: 0 }}>
+        {[0, 1, 2, 3, 4, 5].map(i => (
+          <li key={i} className="ir-tr" style={{ opacity: 0.6 }}>
+            <div className="c c-id"><div className="skel" style={{ width: 60, height: 14 }} /><div className="skel" style={{ width: 80, height: 12, marginTop: 4 }} /></div>
+            <div className="c c-vendor"><div className="skel" style={{ width: '60%', height: 16 }} /><div className="skel" style={{ width: '80%', height: 12, marginTop: 4 }} /></div>
+            <div className="c c-amt"><div className="skel" style={{ width: 80, height: 16 }} /><div className="skel" style={{ width: 60, height: 12, marginTop: 4 }} /></div>
+            <div className="c c-st"><div className="skel" style={{ width: 80, height: 20 }} /><div className="skel" style={{ width: 100, height: 12, marginTop: 4 }} /></div>
+            <div className="c c-act" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 export default function InvoiceReview() {
   const desk = useInvoiceDesk()
   const { invoices, listState } = desk
@@ -85,9 +117,13 @@ export default function InvoiceReview() {
   const [sort, setSort] = useState<SortKey>('queue')
   const [selected] = useState(recall)
 
-  // The status filter lives in the URL, so the Overview can link straight to "Needs review".
   const raw = params.get('status')
   const filter: Filter = raw && (STATUS_ORDER as string[]).includes(raw) ? (raw as InvoiceStatus) : 'ALL'
+  const reviewAll = () => {
+    setFilter('NEEDS_REVIEW')
+    setQuery('')
+    document.getElementById('register')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   const setFilter = (f: Filter) => setParams(f === 'ALL' ? {} : { status: f }, { replace: true })
 
   const stats = useMemo(() => computeStats(invoices), [invoices])
@@ -106,7 +142,6 @@ export default function InvoiceReview() {
     return list
   }, [invoices, filter, query, sort])
 
-  // Coming back from an invoice, the row you opened is highlighted and scrolled into view once.
   const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
     if (scrolled || !selected || visible.length === 0) return
@@ -125,7 +160,7 @@ export default function InvoiceReview() {
       <div className="ir-wrap">
         <header className="ir-head">
           <div>
-            <h1 className="display ir-title">Invoice register</h1>
+            <h1 className="display ir-title">Invoice review</h1>
             <p className="mono mute" style={{ marginTop: 4 }}>
               {loading ? 'Loading the queue…' : offline ? 'Queue unavailable' : `${stats.n} ${stats.n === 1 ? 'invoice' : 'invoices'}, ${stats.by.NEEDS_REVIEW.n} awaiting review`}
             </p>
@@ -146,11 +181,7 @@ export default function InvoiceReview() {
           </div>
         )}
 
-        {loading && (
-          <div role="status" aria-busy="true" aria-label="Loading invoices" className="ir-tbl" style={{ marginTop: 24 }}>
-            {[0, 1, 2, 3, 4, 5].map(i => <div key={i} className="skel" style={{ height: 52, margin: 10 }} />)}
-          </div>
-        )}
+        {loading && <InvoiceReviewSkeleton />}
 
         {empty && (
           <div className="ir-panel" style={{ marginTop: 24, maxWidth: 560 }}>
@@ -159,8 +190,14 @@ export default function InvoiceReview() {
           </div>
         )}
 
+        {listState === 'ready' && invoices.length > 0 && <Dashboard invoices={invoices} onReviewAll={reviewAll} />}
+
         {!offline && !loading && !empty && (
-          <section className="ir-tbl" aria-label="Invoice register" style={{ marginTop: 24 }}>
+          <section id="register" className="ir-tbl" aria-label="Invoice register" style={{ marginTop: 16, scrollMarginTop: 12 }}>
+            <div className="ir-card-h">
+              <h2>Invoice register</h2>
+              <span className="mono mute">{visible.length} of {invoices.length} shown</span>
+            </div>
             <div className="queue-bar">
               <div className="ftabs" role="group" aria-label="Filter by status">
                 {TABS.map(t => (

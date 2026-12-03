@@ -10,7 +10,7 @@ type Props = {
   isOpen: boolean
   uploading: boolean
   progress?: { done: number; total: number } | null
-  fileLabel?: string // name of a file that was dropped outside the dialog
+  fileLabel?: string
   error: string | null
   onUpload: (file: File) => void
   onClose: () => void
@@ -26,7 +26,6 @@ export default function UploadModal({ isOpen, uploading, progress, error, fileLa
   const [fileName, setFileName] = useState('')
   const [localErr, setLocalErr] = useState<string | null>(null)
 
-  // Always read the newest props from key handlers without re-subscribing on every parent render.
   useEffect(() => { latest.current = { uploading, onClose } })
 
   useEffect(() => {
@@ -36,7 +35,6 @@ export default function UploadModal({ isOpen, uploading, progress, error, fileLa
     dragDepth.current = 0
   }, [isOpen])
 
-  // Escape to close (blocked while uploading), Tab stays inside the dialog, page doesn't scroll behind it.
   useEffect(() => {
     if (!isOpen) return
     const previouslyFocused = document.activeElement as HTMLElement | null
@@ -115,12 +113,11 @@ export default function UploadModal({ isOpen, uploading, progress, error, fileLa
   return (
     <div className="scrim mid" onMouseDown={e => e.target === e.currentTarget && !uploading && onClose()}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="upload-title" className="dlg glass">
+        
         <div className="dlg-head">
           <div>
             <h3 id="upload-title" className="display h-sub">Add a document</h3>
-            <p className="mute" style={{ marginTop: 8 }}>
-              Upload a filing and ask questions about it. Every answer points back to the passage it used.
-            </p>
+            <p className="mute upload-sub">Upload a filing and ask questions about it. Every answer points back to the passage it used.</p>
           </div>
           {!uploading && (
             <button type="button" onClick={onClose} aria-label="Close" className="btn ghost icon sm">
@@ -133,11 +130,11 @@ export default function UploadModal({ isOpen, uploading, progress, error, fileLa
           ref={inputRef}
           type="file"
           accept={ALLOWED.join(',')}
-          className="hidden"
+          className="sr-only"
           aria-label="Choose a document"
           onChange={e => {
             pick(e.target.files?.[0])
-            e.target.value = '' // lets you re-pick the same file after a failure
+            e.target.value = ''
           }}
         />
 
@@ -150,40 +147,40 @@ export default function UploadModal({ isOpen, uploading, progress, error, fileLa
           data-drag={drag ? '' : undefined}
         >
           {uploading ? (
-            <div role="status" aria-live="polite" style={{ width: '100%' }}>
-              <p className="working" style={{ color: 'var(--fg)' }}>
+            <div role="status" aria-live="polite" className="upload-progress-wrap">
+              <p className="working">
                 <i className="ping" aria-hidden />
                 Reading and indexing
               </p>
-              <p className="mono mute" style={{ marginTop: 8, overflowWrap: 'anywhere' }}>{fileName || fileLabel}</p>
+              <p className="mono mute upload-filename">{fileName || fileLabel}</p>
               {pct !== null && progress ? (
-                <div style={{ marginTop: 20 }}>
+                <div className="upload-progress-block">
                   <div role="progressbar" aria-label="Indexing progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="bar">
                     <i style={{ width: `${pct}%` }} />
                   </div>
-                  <p className="mono mute" style={{ marginTop: 10 }}>Embedded {progress.done} of {progress.total} sections</p>
+                  <p className="mono mute upload-progress-text">Embedded {progress.done} of {progress.total} sections</p>
                 </div>
               ) : (
-                <div style={{ marginTop: 20 }}>
-                  <div className="skel" style={{ height: 2 }} />
-                  <p className="mono mute" style={{ marginTop: 10 }}>Extracting text…</p>
+                <div className="upload-progress-block">
+                  <div className="skel" style={{ height: 2, width: '100%' }} />
+                  <p className="mono mute upload-progress-text">Extracting text…</p>
                 </div>
               )}
             </div>
           ) : (
-            <>
-              <p className="display h-sub">{drag ? 'Drop it here' : 'Drop a file here'}</p>
-              <p className="mute">or choose one from your computer.</p>
-              <button ref={browseRef} type="button" onClick={() => inputRef.current?.click()} className="btn primary" style={{ marginTop: 8 }}>
+            <div className="upload-empty-wrap">
+              <p className="display h-sub upload-empty-title">{drag ? 'Drop it here' : 'Drop a file here'}</p>
+              <p className="mute upload-empty-sub">or choose one from your computer.</p>
+              <button ref={browseRef} type="button" onClick={() => inputRef.current?.click()} className="btn primary upload-empty-btn">
                 Choose a file
               </button>
-              <p className="mono mute" style={{ marginTop: 6 }}>PDF, HTML or TXT, up to {MAX_MB} MB</p>
-            </>
+              <p className="mono mute upload-empty-hint">PDF, HTML or TXT, up to {MAX_MB} MB</p>
+            </div>
           )}
         </div>
 
         {shownError && (
-          <p role="alert" className="note pop" style={{ marginTop: 16 }}>
+          <p role="alert" className="note bad pop upload-error">
             {shownError}
           </p>
         )}

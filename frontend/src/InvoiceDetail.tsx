@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Check } from 'lucide-react'
-import { StatusBadge, inr, toNum } from './lib/invoice'
+import { Check, Copy, X } from 'lucide-react'
+import { StatusBadge, STATUS_META, inr, toNum } from './lib/invoice'
 import type { Invoice } from './lib/invoice'
 import { FINDING_META, parseFinding } from './lib/findings'
 import type { Finding } from './lib/findings'
@@ -19,6 +19,10 @@ type Detail = {
   status?: string | null
   reasons?: unknown[] | null
   file_path?: string | null
+  invoice_date?: string | null
+  due_date?: string | null
+  issue_date?: string | null
+  date?: string | null
 }
 
 type Phase = 'loading' | 'ready' | 'notfound' | 'error'
@@ -45,7 +49,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   return (
     <button
       type="button"
-      className="btn ghost sm"
+      className="btn ghost sm fl-copy"
       aria-label={done ? 'Copied' : label}
       onClick={async () => {
         try {
@@ -56,79 +60,179 @@ function CopyButton({ text, label }: { text: string; label: string }) {
         } catch {}
       }}
     >
-      {done ? 'Copied' : 'Copy'}
+      {done ? <Check size={13} strokeWidth={2.2} aria-hidden /> : <Copy size={13} strokeWidth={1.8} aria-hidden />}
+      <span>{done ? 'Copied' : 'Copy'}</span>
     </button>
   )
 }
 
-function Line({ label, children }: { label: string; children: ReactNode }) {
+function ReconRow({
+  label,
+  kindTag,
+  value,
+  emphasis = 'normal',
+  children,
+}: {
+  label: string
+  kindTag: 'Extracted' | 'Calculated'
+  value?: ReactNode
+  emphasis?: 'normal' | 'total'
+  children?: ReactNode
+}) {
   return (
-    <div className="line">
-      <dt>{label}</dt>
-      <dd>{children}</dd>
+    <div className={`fl-recon-row${emphasis === 'total' ? ' is-total' : ''}`}>
+      <div className="fl-recon-k">
+        <span className="fl-recon-label">{label}</span>
+        <span className={`fl-kind-pill is-${kindTag.toLowerCase()}`}>{kindTag}</span>
+      </div>
+      <div className="fl-recon-v">{children ?? value}</div>
     </div>
   )
 }
 
-/** Amount against the limit, both read from the backend's own sentence. The overage is simple subtraction. */
-function Gauge({ amount, limit }: { amount: number; limit: number }) {
-  const max = Math.max(amount, limit) * 1.08
-  const lp = (limit / max) * 100
-  const ap = (amount / max) * 100
-  const over = money(amount - limit)
+function ThresholdComparison({ amount, limit }: { amount: number; limit: number }) {
+  const safeMax = Math.max(amount, limit, 1) * 1.12
+  const limitPct = Math.min(100, Math.max(0, (limit / safeMax) * 100))
+  const amtPct = Math.min(100, Math.max(0, (amount / safeMax) * 100))
+  const excess = money(amount - limit)
+  const isOver = excess > 0
+
   return (
-    <>
-      <div className="ir-gauge" role="img" aria-label={`Amount ${inr(amount)} against a limit of ${inr(limit)}`}>
-        <i className="fill" style={{ width: `${Math.min(lp, ap)}%` }} />
-        {over > 0 && <i className="over" style={{ left: `${lp}%`, width: `${ap - lp}%`, animationDelay: '.3s' }} />}
-        <b className="mark" style={{ left: `${lp}%` }} />
+    <div className="fl-thresh">
+      <div className="fl-thresh-grid">
+        <div className="fl-thresh-metric">
+          <span className="fl-micro-cap">Approval limit</span>
+          <strong className="mono fl-thresh-num">{inr(limit, true)}</strong>
+        </div>
+        <div className="fl-thresh-metric is-center">
+          <span className="fl-micro-cap">{isOver ? 'Over limit' : 'Headroom'}</span>
+          <strong className={`mono fl-thresh-num ${isOver ? 'is-warn' : 'is-ok'}`}>
+            {isOver ? `+${inr(excess)}` : inr(Math.abs(excess))}
+          </strong>
+        </div>
+        <div className="fl-thresh-metric is-end">
+          <span className="fl-micro-cap">Invoice total</span>
+          <strong className="mono fl-thresh-num">{inr(amount)}</strong>
+        </div>
       </div>
-      <div className="ir-gauge-l">
+
+      <div
+        className="ir-gauge"
+        role="img"
+        aria-label={`Invoice total ${inr(amount)} compared against approval limit ${inr(limit)}`}
+      >
+        <i className="fill" style={{ width: `${Math.min(limitPct, amtPct)}%` }} />
+        {isOver && (
+          <i
+            className="over"
+            style={{
+              left: `${limitPct}%`,
+              width: `${Math.max(0, amtPct - limitPct)}%`,
+              animationDelay: '.25s',
+            }}
+          />
+        )}
+        <b className="mark" style={{ left: `${limitPct}%` }} />
+      </div>
+
+      <div className="fl-thresh-foot mono">
+        <span>₹0</span>
         <span>Limit {inr(limit, true)}</span>
-        {over > 0 ? <b>{inr(over)} over</b> : <span>Within limit</span>}
-        <span>Invoice {inr(amount)}</span>
+        <span>{isOver ? `${Math.round((amount / limit) * 100)}% of limit` : 'Within policy'}</span>
       </div>
-    </>
+    </div>
   )
 }
 
-function FindingCard({ f, index }: { f: Finding; index: number }) {
+function FindingItem({ f, index }: { f: Finding; index: number }) {
   const meta = FINDING_META[f.kind]
+  const isThreshold = f.kind === 'threshold'
+
   return (
-    <article className="ir-find" style={{ ...toneVar(meta.tone), animationDelay: `${index * 70}ms` }}>
-      <h3 className="ir-find-t">{meta.title}</h3>
-      {meta.why && <p className="ir-find-why">{meta.why}</p>}
-      {f.kind === 'threshold' && <Gauge amount={f.amount} limit={f.limit} />}
+    <article
+      className="fl-finding-item"
+      style={{ ...toneVar(meta.tone), animationDelay: `${index * 60}ms` }}
+    >
+      <div className="fl-finding-top">
+        <div className="fl-finding-title-wrap">
+          <span className="fl-finding-dot" aria-hidden />
+          <h3 className="fl-finding-title">{meta.title}</h3>
+        </div>
+        <span className="fl-epistemic-tag is-finding">
+          {isThreshold ? 'Threshold Finding' : 'Finding'}
+        </span>
+      </div>
+
+      {!isThreshold && meta.why && <p className="fl-finding-why">{meta.why}</p>}
+
+      {isThreshold && <ThresholdComparison amount={f.amount} limit={f.limit} />}
+
       {f.kind === 'math' && (
         <div className="ir-eq">
-          <div><p className="cap">Subtotal + GST</p><p className="v">{inr(money(f.subtotal + f.gst))}</p></div>
-          <div><p className="cap">Stated total</p><p className="v">{inr(f.total)}</p></div>
-          <div><p className="cap">Difference</p><p className="v" style={{ color: 'var(--warn)' }}>{inr(money(f.total - (f.subtotal + f.gst)))}</p></div>
+          <div>
+            <p className="cap">Subtotal + GST</p>
+            <p className="v">{inr(money(f.subtotal + f.gst))}</p>
+          </div>
+          <div>
+            <p className="cap">Stated total</p>
+            <p className="v">{inr(f.total)}</p>
+          </div>
+          <div>
+            <p className="cap">Difference</p>
+            <p className="v" style={{ color: 'var(--warn)' }}>
+              {inr(money(f.total - (f.subtotal + f.gst)))}
+            </p>
+          </div>
         </div>
       )}
-      <p className="ir-find-ev" title="The backend's original sentence">{f.text}</p>
+
+      {!isThreshold && f.text && (
+        <p className="ir-find-ev" title="Original finding text returned by backend">
+          {f.text}
+        </p>
+      )}
     </article>
   )
 }
 
-function RejectDialog({ id, busy, onConfirm, onCancel }: { id: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+function RejectDialog({
+  id,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  id: string
+  busy: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}) {
   const cancelRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => { cancelRef.current?.focus() }, [])
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onCancel() }
+    cancelRef.current?.focus()
+  }, [])
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onCancel()
+    }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [onCancel, busy])
   return (
     <div className="scrim mid" onMouseDown={e => e.target === e.currentTarget && !busy && onCancel()}>
       <div role="alertdialog" aria-modal="true" aria-labelledby="reject-title" className="dlg glass">
-        <h3 id="reject-title" className="display h-sub">Reject invoice #{id}?</h3>
-        <p className="mute" style={{ marginTop: 10 }}>
+        <h3 id="reject-title" className="display h-sub">
+          Reject invoice #{id}?
+        </h3>
+        <p className="mute">
           It will be marked Rejected, and the rule findings shown here will be replaced by a manual rejection note. It can still be approved later.
         </p>
         <div className="dlg-actions">
-          <button ref={cancelRef} type="button" onClick={onCancel} disabled={busy} className="btn">Cancel</button>
-          <button type="button" onClick={onConfirm} disabled={busy} className="btn danger">{busy ? 'Rejecting…' : 'Reject invoice'}</button>
+          <button ref={cancelRef} type="button" onClick={onCancel} disabled={busy} className="btn">
+            Cancel
+          </button>
+          <button type="button" onClick={onConfirm} disabled={busy} className="btn danger">
+            {busy ? 'Rejecting…' : 'Reject invoice'}
+          </button>
         </div>
       </div>
     </div>
@@ -147,7 +251,6 @@ export default function InvoiceDetail() {
   const [pane, setPane] = useState<Pane>('analysis')
   const [pdfLoaded, setPdfLoaded] = useState(false)
 
-  // Queue rail: the same list endpoint the overview uses, so you can switch invoices without going back.
   const [rail, setRail] = useState<Invoice[]>([])
   const [railState, setRailState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [railQuery, setRailQuery] = useState('')
@@ -172,7 +275,6 @@ export default function InvoiceDetail() {
   }, [railAttempt])
 
   useEffect(() => {
-    // A new id or a retry starts clean, so nothing from the previous invoice lingers.
     setPhase('loading')
     setPdfLoaded(false)
     setActionError(null)
@@ -215,7 +317,6 @@ export default function InvoiceDetail() {
     try {
       const res = await fetch(`${API}/invoices/${id}/${action}`, { method: 'POST' })
       if (!res.ok) throw new Error(`status ${res.status}`)
-      // Go back to the list; the queue shows the toast.
       navigate('/invoice', { state: { toast: action === 'approve' ? 'Invoice approved.' : 'Invoice rejected.' } })
     } catch {
       setActionError(`Couldn't ${action} this invoice. Please try again.`)
@@ -234,34 +335,73 @@ export default function InvoiceDetail() {
     <aside className="ir-pane ir-rail" data-on={pane === 'queue' ? '' : undefined} aria-label="Invoice queue">
       <div className="ir-ph">
         <span>Queue</span>
-        <Link to="/invoice" className="link mute" style={{ fontSize: 13 }}>Overview</Link>
+        <Link to="/invoice" className="link mute">
+          Overview
+        </Link>
       </div>
       <div className="ir-rail-search">
-        <input type="search" value={railQuery} onChange={e => setRailQuery(e.target.value)} placeholder="Search vendor or invoice #" aria-label="Search the queue" className="field sm" style={{ width: '100%' }} />
+        <input
+          type="search"
+          value={railQuery}
+          onChange={e => setRailQuery(e.target.value)}
+          placeholder="Search vendor or invoice #"
+          aria-label="Search the queue"
+          className="field sm"
+        />
       </div>
       <div className="ir-rail-list scroll">
         {railState === 'loading' && (
-          <div role="status" aria-busy="true" aria-label="Loading queue" style={{ padding: 12 }}>
-            {[0, 1, 2, 3, 4].map(i => <div key={i} className="skel" style={{ height: 56, marginBottom: 8 }} />)}
+          <div role="status" aria-busy="true" aria-label="Loading queue">
+            {[0, 1, 2, 3, 4].map(i => (
+              <div key={i} className="skel" style={{ height: 80, margin: '8px 16px' }} />
+            ))}
           </div>
         )}
         {railState === 'error' && (
           <div style={{ padding: 16 }}>
-            <p role="alert" className="note bad">Couldn't load the queue.</p>
-            <button type="button" className="btn sm" style={{ marginTop: 12 }} onClick={() => setRailAttempt(a => a + 1)}>Try again</button>
+            <p role="alert" className="note bad">
+              Couldn't load the queue.
+            </p>
+            <button type="button" className="btn sm" onClick={() => setRailAttempt(a => a + 1)}>
+              Try again
+            </button>
           </div>
         )}
-        {railState === 'ready' && railVisible.length === 0 && <p className="mute" style={{ padding: 16 }}>No invoices match.</p>}
-        {railState === 'ready' && railVisible.map(inv => {
-          const active = String(inv.id) === String(id)
-          return (
-            <Link key={inv.id} to={`/invoice/${inv.id}`} className="ir-ri" aria-current={active ? 'page' : undefined} onClick={() => setPane('analysis')} ref={el => { if (active && el) el.scrollIntoView({ block: 'nearest' }) }}>
-              <span className="nm">{inv.vendor || 'Unknown vendor'}</span>
-              <span className="am">{inr(inv.total, true)}</span>
-              <span className="sub"><span className="mono">#{inv.id}</span><StatusBadge status={inv.status} size="sm" /></span>
-            </Link>
-          )
-        })}
+        {railState === 'ready' && railVisible.length === 0 && (
+          <p className="mute" style={{ padding: 16 }}>No invoices match.</p>
+        )}
+        {railState === 'ready' &&
+          railVisible.map(inv => {
+            const active = String(inv.id) === String(id)
+            return (
+              <Link
+                key={inv.id}
+                to={`/invoice/${inv.id}`}
+                className="ir-ri"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setPane('analysis')}
+                ref={el => {
+                  if (active && el) el.scrollIntoView({ block: 'nearest' })
+                }}
+              >
+                <div className="ir-ri-name">
+                  {inv.vendor || 'Unknown vendor'}
+                </div>
+                
+                <div className="ir-ri-amount-row">
+                  <span className="ir-ri-amount">{inr(inv.total)}</span>
+                  <span className="ir-ri-id">#{inv.id}</span>
+                </div>
+
+                <div className="ir-ri-status-row">
+                  <span className={`status-pill ${(inv.status as string).toLowerCase()}`}>
+                    <i className="status-dot" />
+                    {STATUS_META[inv.status as keyof typeof STATUS_META]?.label || inv.status}
+                  </span>
+                </div>
+              </Link>
+            )
+          })}
       </div>
     </aside>
   )
@@ -269,12 +409,20 @@ export default function InvoiceDetail() {
   const tabs = (
     <div role="tablist" aria-label="Workspace view" className="ir-ptabs">
       {PANES.map(p => (
-        <button key={p.key} type="button" role="tab" aria-selected={pane === p.key} className="ir-ptab" onClick={() => setPane(p.key)}>{p.label}</button>
+        <button
+          key={p.key}
+          type="button"
+          role="tab"
+          aria-selected={pane === p.key}
+          className="ir-ptab"
+          onClick={() => setPane(p.key)}
+        >
+          {p.label}
+        </button>
       ))}
     </div>
   )
 
-  /* ───── loading ───── */
   if (phase === 'loading') {
     return (
       <div className="ir-ws" role="status" aria-busy="true" aria-label="Loading invoice">
@@ -282,14 +430,13 @@ export default function InvoiceDetail() {
         <div className="ir-panes">
           {railPane}
           <section className="ir-pane ir-doc" data-on={pane === 'document' ? '' : undefined}>
-            <div className="skel" style={{ flex: 1, margin: 12, borderRadius: 10 }} />
+            <div className="skel" style={{ height: '100%', margin: 24 }} />
           </section>
           <section className="ir-pane ir-an" data-on={pane === 'analysis' ? '' : undefined}>
             <div className="ir-scroll">
-              <div className="skel" style={{ height: 14, width: 120 }} />
-              <div className="skel" style={{ height: 30, width: '70%', marginTop: 18 }} />
-              <div className="skel" style={{ height: 48, width: '50%', marginTop: 22 }} />
-              <div className="skel" style={{ height: 140, marginTop: 30 }} />
+              <div className="skel" style={{ height: 100, marginBottom: 16 }} />
+              <div className="skel" style={{ height: 200, marginBottom: 16 }} />
+              <div className="skel" style={{ height: 150 }} />
             </div>
           </section>
         </div>
@@ -297,7 +444,6 @@ export default function InvoiceDetail() {
     )
   }
 
-  /* ───── not found / error ───── */
   if (phase !== 'ready' || !invoice) {
     const notFound = phase === 'notfound'
     return (
@@ -309,27 +455,42 @@ export default function InvoiceDetail() {
             Could not load invoice <span className="mono">#{id}</span> from <span className="mono">{API}</span>.
           </p>
         )}
-        <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
-          {!notFound && <button type="button" onClick={retryLoad} className="btn primary">Try again</button>}
-          <Link to="/invoice" className="btn">Back to queue</Link>
+        <div className="actions">
+          {!notFound && (
+            <button type="button" onClick={retryLoad} className="btn primary">
+              Try again
+            </button>
+          )}
+          <Link to="/invoice" className="btn">
+            Back to queue
+          </Link>
         </div>
       </div>
     )
   }
 
-  /* ───── ready ───── */
   const findings = (Array.isArray(invoice.reasons) ? invoice.reasons.map(r => String(r)) : []).map(parseFinding)
   const pdf = invoice.file_path ? fileUrl(invoice.file_path) : null
   const fileName = invoice.file_path ? invoice.file_path.split('/').pop() : null
-  const gst = invoice.gst_number ? String(invoice.gst_number) : ''
+  const gst = invoice.gst_number ? String(invoice.gst_number).trim() : ''
   const sub = toNum(invoice.subtotal)
   const tax = toNum(invoice.gst_amount)
   const tot = toNum(invoice.total)
   const canCheck = sub !== null && tax !== null && tot !== null
   const diff = canCheck ? money(tot - (sub + tax)) : null
+  const computedSum = canCheck ? money((sub as number) + (tax as number)) : null
   const status = invoice.status ?? ''
   const threshold = findings.find((f): f is Extract<Finding, { kind: 'threshold' }> => f.kind === 'threshold') ?? null
   const decision = findings.find(f => f.kind === 'manual-approved' || f.kind === 'manual-rejected') ?? null
+
+  const rawInvoiceDate = invoice.invoice_date ?? invoice.issue_date ?? invoice.date ?? null
+  const rawDueDate = invoice.due_date ?? null
+  const invoiceDateText = rawInvoiceDate ? String(rawInvoiceDate) : 'Not in record'
+  const dueDateText = rawDueDate ? String(rawDueDate) : 'Not specified'
+
+  const needsApproval = status === 'NEEDS_REVIEW' || threshold !== null
+  const canApprove = acting === null && status !== 'READY'
+  const canReject = acting === null && status !== 'REJECTED'
 
   return (
     <div className="ir-ws">
@@ -337,129 +498,206 @@ export default function InvoiceDetail() {
       <div className="ir-panes">
         {railPane}
 
-        {/* Document */}
         <section className="ir-pane ir-doc" data-on={pane === 'document' ? '' : undefined} aria-label="Invoice document">
           <div className="ir-ph">
-            <span className="t mono mute">{fileName ?? 'Invoice PDF'}</span>
-            {pdf && <a href={pdf} target="_blank" rel="noreferrer noopener" className="btn ghost sm">Open in new tab</a>}
+            <span className="t mono mute">{fileName ?? 'No PDF attached'}</span>
+            {pdf && (
+              <a href={pdf} target="_blank" rel="noreferrer noopener" className="btn ghost sm">
+                Open in new tab
+              </a>
+            )}
           </div>
           <div className="ir-frame">
             {pdf ? (
               <>
-                {!pdfLoaded && <div className="skel" aria-hidden style={{ position: 'absolute', inset: 12, borderRadius: 10 }} />}
+                {!pdfLoaded && <div className="skel" style={{ position: 'absolute', inset: 24 }} />}
                 <iframe src={pdf} title="Invoice PDF" onLoad={() => setPdfLoaded(true)} />
               </>
             ) : (
-              <div className="state" style={{ alignItems: 'center', textAlign: 'center' }}>
-                <p className="mute">No PDF attached to this invoice.</p>
+              <div className="fl-empty-doc" role="region" aria-label="No attached PDF">
+                <span className="mono fl-micro-cap">DOCUMENT STATUS · UNATTACHED</span>
+                <h2 className="display fl-empty-doc-t">No PDF attached to this invoice</h2>
+                <p className="mute fl-empty-doc-p">
+                  This record (<span className="mono">#{invoice.id ?? id}</span>) has no source PDF file on record. Use the financial inspector on the right to verify extracted values and record a review decision.
+                </p>
               </div>
             )}
-          </div>
-          <div className="ir-extract" aria-label="Fields extracted from the document">
-            {[
-              ['Vendor', invoice.vendor_name || 'Not provided'],
-              ['GST number', gst || 'Not provided'],
-              ['Subtotal', inr(invoice.subtotal)],
-              ['GST amount', inr(invoice.gst_amount)],
-              ['Total', inr(invoice.total)],
-            ].map(([k, v]) => (
-              <div key={k} className="ir-ex">
-                <p className="cap">{k}</p>
-                <p className="v">{v}</p>
-              </div>
-            ))}
           </div>
         </section>
 
-        {/* Analysis */}
-        <section className="ir-pane ir-an" data-on={pane === 'analysis' ? '' : undefined} aria-label="Invoice analysis">
+        <section className="ir-pane ir-an" data-on={pane === 'analysis' ? '' : undefined} aria-label="Financial intelligence inspector">
           <div className="ir-scroll scroll">
-            <div className="rise" key={String(id)}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px' }}>
-                <span className="mono mute">#{invoice.id ?? id}</span>
-                <StatusBadge status={invoice.status} />
+            <header className="fl-insp-head rise" key={String(id)}>
+              <div className="fl-id-bar">
+                <span className="fl-inv-id mono">INV · #{invoice.id ?? id}</span>
+                <StatusBadge status={invoice.status as string} />
               </div>
+
               <h1 className="ir-vendor">{invoice.vendor_name || 'Unknown vendor'}</h1>
-              <div className="ir-total">{inr(invoice.total)}</div>
-              <p className="cap" style={{ marginTop: 6 }}>Total including GST</p>
-            </div>
 
-            <section className="ir-sec" aria-label="Rule findings">
-              <h2 className="ir-sec-h">
-                {status === 'NEEDS_REVIEW' ? 'Why this needs a person' : 'Rule findings'}
-                <span className="ir-src">rules engine{findings.length > 0 ? `, ${findings.length}` : ''}</span>
-              </h2>
+              <div className="fl-hero-amt-wrap">
+                <div className="ir-total">{inr(invoice.total)}</div>
+                <span className="fl-micro-cap">Total amount · INR</span>
+              </div>
+
+              <dl className="fl-meta-strip" aria-label="Invoice dates">
+                <div className="fl-meta-cell">
+                  <dt className="fl-micro-cap">Invoice date</dt>
+                  <dd className={`mono fl-meta-val${rawInvoiceDate ? '' : ' is-muted'}`}>{invoiceDateText}</dd>
+                </div>
+                <div className="fl-meta-cell">
+                  <dt className="fl-micro-cap">Due date</dt>
+                  <dd className={`mono fl-meta-val${rawDueDate ? '' : ' is-muted'}`}>{dueDateText}</dd>
+                </div>
+              </dl>
+            </header>
+
+            <section className="ir-sec" aria-label="AI and business intelligence findings">
+              <div className="fl-sec-head">
+                <div>
+                  <span className="fl-micro-cap">INTELLIGENCE FINDINGS</span>
+                  <h2 className="ir-sec-h">
+                    {status === 'NEEDS_REVIEW' ? 'Detected review signals' : 'Review findings'}
+                  </h2>
+                </div>
+                <span className="fl-sec-meta mono">
+                  {findings.length > 0 ? `${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}` : '0 findings'}
+                </span>
+              </div>
+
               {findings.length > 0 ? (
-                findings.map((f, i) => <FindingCard key={i} f={f} index={i} />)
+                <div className="fl-findings-stack">
+                  {findings.map((f, i) => (
+                    <FindingItem key={`${f.kind}-${i}`} f={f} index={i} />
+                  ))}
+                </div>
               ) : (
-                <p className="mute" style={{ marginTop: 12 }}>No rule findings were returned for this invoice.</p>
+                <p className="fl-empty-note mute">No rule or AI findings were reported for this invoice.</p>
               )}
-            </section>
 
-            {threshold && (
-              <section className="ir-sec" aria-label="Approval rule">
-                <h2 className="ir-sec-h">Approval rule<span className="ir-src">business rule</span></h2>
-                <div className="ir-rule">
-                  <p>
-                    Invoices above <strong className="mono">{inr(threshold.limit, true)}</strong> need manager approval. This invoice is{' '}
-                    <strong className="mono">{inr(money(threshold.amount - threshold.limit))}</strong> over the limit.
+              {threshold && (
+                <div className="fl-rule-callout" role="note" aria-label="Business approval rule">
+                  <div className="fl-rule-head">
+                    <span className="fl-epistemic-tag is-rule">Business Rule</span>
+                    <span className="mono fl-rule-code">THRESHOLD_POLICY</span>
+                  </div>
+                  <p className="fl-rule-copy">
+                    Policy requires manager sign-off above <strong className="mono">{inr(threshold.limit, true)}</strong> before disbursement.
                   </p>
                 </div>
-              </section>
-            )}
+              )}
+            </section>
 
-            <section className="ir-sec" aria-label="Calculations">
-              <h2 className="ir-sec-h">Calculations<span className="ir-src">calculated here</span></h2>
-              <dl className="recon">
-                <Line label="Subtotal">{inr(invoice.subtotal)}</Line>
-                <Line label="GST amount">{inr(invoice.gst_amount)}</Line>
-                <Line label="Subtotal plus GST">{canCheck ? inr(money((sub as number) + (tax as number))) : '—'}</Line>
-                <Line label="Reported total">{inr(invoice.total)}</Line>
-              </dl>
-              {canCheck && diff !== null && (
-                <p className="recon-verdict" style={toneVar(diff === 0 ? 'ok' : 'warn')}>
+            <section className="ir-sec" aria-label="Financial reconciliation">
+              <div className="fl-sec-head">
+                <div>
+                  <span className="fl-micro-cap">FINANCIAL RECONCILIATION</span>
+                  <h2 className="ir-sec-h">Extracted vs. calculated totals</h2>
+                </div>
+                <span className="fl-sec-meta mono">LEDGER CHECK</span>
+              </div>
+
+              <div className="fl-recon-box">
+                <ReconRow label="Subtotal" kindTag="Extracted" value={<span className="mono">{inr(invoice.subtotal)}</span>} />
+                <ReconRow label="GST amount" kindTag="Extracted" value={<span className="mono">{inr(invoice.gst_amount)}</span>} />
+                <ReconRow
+                  label="Subtotal + GST"
+                  kindTag="Calculated"
+                  value={<span className="mono">{computedSum !== null ? inr(computedSum) : '—'}</span>}
+                />
+                <ReconRow
+                  label="Reported total"
+                  kindTag="Extracted"
+                  emphasis="total"
+                  value={<span className="mono fl-total-inline">{inr(invoice.total)}</span>}
+                />
+                <ReconRow label="GSTIN" kindTag="Extracted">
+                  <span className={`mono fl-gst-val${gst ? '' : ' is-muted'}`}>{gst || 'Not provided'}</span>
+                  {gst && <CopyButton text={gst} label="Copy GST number" />}
+                </ReconRow>
+              </div>
+
+              {canCheck && diff !== null ? (
+                <div className="fl-verdict" style={toneVar(diff === 0 ? 'ok' : 'warn')} role="status">
                   <i aria-hidden />
-                  {diff === 0 ? 'Subtotal plus GST equals the reported total.' : `Reported total is ${inr(Math.abs(diff))} ${diff > 0 ? 'above' : 'below'} subtotal plus GST.`}
+                  <span>
+                    {diff === 0
+                      ? 'Reconciled: subtotal + GST matches reported total.'
+                      : `Variance of ${inr(Math.abs(diff))}: reported total is ${diff > 0 ? 'above' : 'below'} subtotal + GST.`}
+                  </span>
+                </div>
+              ) : (
+                <p className="fl-verdict-muted cap">
+                  Reconciliation requires numeric subtotal, GST amount, and total values.
                 </p>
               )}
-              <p className="cap" style={{ marginTop: 6 }}>Worked out in your browser from the extracted figures. It is not a rule or AI finding.</p>
-            </section>
-
-            <section className="ir-sec" aria-label="Extracted data">
-              <h2 className="ir-sec-h">Extracted invoice data<span className="ir-src">read from the PDF</span></h2>
-              <dl className="recon">
-                <Line label="Vendor">{invoice.vendor_name || 'Not provided'}</Line>
-                <Line label="GST number">
-                  <span className="mono">{gst || 'Not provided'}</span>
-                  {gst && <CopyButton text={gst} label="Copy GST number" />}
-                </Line>
-              </dl>
-              <p className="cap" style={{ marginTop: 6 }}>Compare these with the document, and the figures under the PDF.</p>
             </section>
           </div>
 
-          <div className="ir-foot">
-            <p className="ir-sec-h" style={{ marginBottom: 10 }}>Human review<span className="ir-src">your decision</span></p>
-            {decision && <p className="ir-decision">{decision.kind === 'manual-approved' ? 'A person approved this invoice.' : 'A person rejected this invoice.'}</p>}
-            {actionError && <p role="alert" className="note bad pop" style={{ marginBottom: 12 }}>{actionError}</p>}
+          <footer className="ir-foot" aria-label="Human approval">
+            <div className="fl-foot-top">
+              <div>
+                <span className="fl-micro-cap">APPROVAL REQUIREMENT</span>
+                <h2 className="ir-sec-h">
+                  {needsApproval ? 'Manager approval needed' : 'Reviewer decision'}
+                </h2>
+              </div>
+              <span className="fl-sec-meta mono">
+                {needsApproval ? 'REQUIRED' : 'READY FOR ACTION'}
+              </span>
+            </div>
+
+            {decision && (
+              <p className="ir-decision">
+                {decision.kind === 'manual-approved'
+                  ? 'Recorded decision: approved manually.'
+                  : 'Recorded decision: rejected manually.'}
+              </p>
+            )}
+
+            {actionError && (
+              <p role="alert" className="note bad pop">
+                {actionError}
+              </p>
+            )}
+
             <div className="actions">
-              <button type="button" className="btn approve" onClick={() => handleAction('approve')} disabled={acting !== null || status === 'READY'} title={status === 'READY' ? 'This invoice is already Ready' : 'Approve this invoice'}>
-                <Check size={16} strokeWidth={2.4} aria-hidden />
-                {acting === 'approve' ? 'Approving…' : status === 'READY' ? 'Already ready' : 'Approve'}
+              <button
+                type="button"
+                className="btn fl-approve"
+                onClick={() => handleAction('approve')}
+                disabled={!canApprove}
+                title={status === 'READY' ? 'This invoice is already Ready' : 'Approve this invoice'}
+              >
+                <Check size={15} strokeWidth={2.2} aria-hidden />
+                <span>{acting === 'approve' ? 'Approving…' : status === 'READY' ? 'Approved' : 'Approve'}</span>
               </button>
-              <button type="button" className="btn danger" onClick={() => setConfirmReject(true)} disabled={acting !== null || status === 'REJECTED'}>
-                {acting === 'reject' ? 'Rejecting…' : 'Reject'}
+              <button
+                type="button"
+                className="btn fl-reject"
+                onClick={() => setConfirmReject(true)}
+                disabled={!canReject}
+                title={status === 'REJECTED' ? 'This invoice is already Rejected' : 'Reject this invoice'}
+              >
+                <X size={15} strokeWidth={2} aria-hidden />
+                <span>{acting === 'reject' ? 'Rejecting…' : status === 'REJECTED' ? 'Rejected' : 'Reject'}</span>
               </button>
             </div>
-            <p className="cap" style={{ marginTop: 10, textAlign: 'center' }}>
-              Either action replaces the rule findings with a manual note and returns you to the queue.
+
+            <p className="fl-foot-note cap">
+              Action replaces prior rule findings with a manual note and returns to the queue.
             </p>
-          </div>
+          </footer>
         </section>
       </div>
 
       {confirmReject && (
-        <RejectDialog id={String(invoice.id ?? id)} busy={acting === 'reject'} onCancel={() => setConfirmReject(false)} onConfirm={() => handleAction('reject')} />
+        <RejectDialog
+          id={String(invoice.id ?? id)}
+          busy={acting === 'reject'}
+          onCancel={() => setConfirmReject(false)}
+          onConfirm={() => handleAction('reject')}
+        />
       )}
     </div>
   )
