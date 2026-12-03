@@ -5,10 +5,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Get the URL, but use a safe fallback if it's missing
+# THE FIX: Hardcode the fallback FIRST. Ignore getenv until it's safe.
 DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL or not str(DATABASE_URL).strip():
-    DATABASE_URL = "sqlite:///./test.db"
+
+if not DATABASE_URL or DATABASE_URL.strip() == "" or DATABASE_URL == "None":
+    DATABASE_URL = "postgresql://test:test@localhost:5432/testdb"
+
+print(f"DEBUG: Attempting to connect to: {DATABASE_URL}") # This will show in CI logs
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
