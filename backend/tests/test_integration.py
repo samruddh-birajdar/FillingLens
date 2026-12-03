@@ -1,6 +1,7 @@
 import pytest
 import time
 import os
+from sqlalchemy import text
 from fastapi.testclient import TestClient
 from app.main import app
 from app.database import Base, engine, SessionLocal
@@ -13,6 +14,11 @@ client = TestClient(app)
 # Ensure we have a test DB (assuming your .env TEST_DATABASE_URL is set up)
 @pytest.fixture(scope="module", autouse=True)
 def setup_db():
+    # Enable pgvector extension BEFORE creating tables
+    with engine.connect() as conn:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+        conn.commit()
+    
     Base.metadata.create_all(bind=engine)
     yield
     # Delete rows instead of dropping tables
@@ -27,7 +33,12 @@ def setup_db():
 
 def test_end_to_end_rag_pipeline():
     # 1. UPLOAD PDF
-    with open("test_10k.pdf", "rb") as f:
+    # Verify the test PDF exists
+    pdf_path = "test_10k.pdf"
+    if not os.path.exists(pdf_path):
+        pytest.skip(f"Test PDF '{pdf_path}' not found. Skipping integration test.")
+    
+    with open(pdf_path, "rb") as f:
         response = client.post("/upload", files={"file": ("test_10k.pdf", f, "application/pdf")})
     
     assert response.status_code == 200
@@ -75,4 +86,3 @@ def test_end_to_end_rag_pipeline():
     is_refused = "cannot find the answer" in answer_lower
     
     assert is_blocked or is_refused, "FAIL: The AI hallucinated an answer for an unanswerable question!"
-
