@@ -36,14 +36,16 @@ async def upload_invoice(file: UploadFile = File(...)):
 
         rule_result = evaluate_invoice(extracted_data)
         
+        # The amount columns cannot be empty, so an unread amount is stored as 0.
+        # The rules have already sent that invoice to review with the reason.
         new_invoice = Invoice(
             user_id="demo_user",
             file_hash=file_hash,
             vendor_name=extracted_data["vendor_name"],
             gst_number=extracted_data["gst_number"],
-            subtotal=extracted_data["subtotal"],
-            gst_amount=extracted_data["gst_amount"],
-            total=extracted_data["total"],
+            subtotal=extracted_data["subtotal"] or 0.0,
+            gst_amount=extracted_data["gst_amount"] or 0.0,
+            total=extracted_data["total"] or 0.0,
             status=rule_result["status"],
             reasons=rule_result["reasons"]
         )

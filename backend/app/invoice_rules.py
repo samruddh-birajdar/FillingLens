@@ -37,12 +37,27 @@ def evaluate_invoice(data: dict) -> dict:
             "reasons": [f"Invalid GST number: '{gst_number}'. Must be exactly 15 characters."]
         }
 
-    # Rule 3: Math Check (Subtotal + GST == Total)
+    # Rule 3: Every amount must have been read. A missing one is never treated as 0.
+    labels = {"subtotal": "Subtotal", "gst_amount": "GST", "total": "Total"}
+    missing = [label for key, label in labels.items() if data.get(key) is None]
+    if missing:
+        return {
+            "status": InvoiceStatus.NEEDS_REVIEW,
+            "reasons": [f"Could not read these amounts: {', '.join(missing)}. Check them against the PDF."]
+        }
+
+    # Rule 4: Math Check (Subtotal + GST == Total)
     try:
-        subtotal = Decimal(str(data.get("subtotal", 0)))
-        gst_amount = Decimal(str(data.get("gst_amount", 0)))
-        total = Decimal(str(data.get("total", 0)))
+        subtotal = Decimal(str(data["subtotal"]))
+        gst_amount = Decimal(str(data["gst_amount"]))
+        total = Decimal(str(data["total"]))
         
+        if subtotal <= 0 or total <= 0 or gst_amount < 0:
+            return {
+                "status": InvoiceStatus.NEEDS_REVIEW,
+                "reasons": ["Subtotal and Total must be more than zero, and GST cannot be negative."]
+            }
+
         # Allow a tiny margin of error for rounding (0.01)
         if abs((subtotal + gst_amount) - total) > Decimal("0.01"):
             return {
@@ -55,7 +70,7 @@ def evaluate_invoice(data: dict) -> dict:
             "reasons": ["Could not parse numeric amounts."]
         }
 
-    # Rule 4: Amount Threshold (₹50,000)
+    # Rule 5: Amount Threshold (₹50,000)
     if total > THRESHOLD_AMOUNT:
         reasons.append(f"Amount ₹{total} exceeds the ₹{THRESHOLD_AMOUNT} threshold. Manager approval required.")
         return {
