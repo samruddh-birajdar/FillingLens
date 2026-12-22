@@ -224,7 +224,7 @@ function RejectDialog({
           Reject invoice #{id}?
         </h3>
         <p className="mute">
-          It will be marked Rejected, and the rule findings shown here will be replaced by a manual rejection note. It can still be approved later.
+          It will be marked Rejected, and a manual rejection note will be added above the rule findings. It can still be approved later.
         </p>
         <div className="dlg-actions">
           <button ref={cancelRef} type="button" onClick={onCancel} disabled={busy} className="btn">
@@ -488,7 +488,7 @@ export default function InvoiceDetail() {
   const invoiceDateText = rawInvoiceDate ? String(rawInvoiceDate) : 'Not in record'
   const dueDateText = rawDueDate ? String(rawDueDate) : 'Not specified'
 
-  const needsApproval = status === 'NEEDS_REVIEW' || threshold !== null
+  const needsApproval = status === 'NEEDS_REVIEW' || (threshold !== null && decision === null)
   const canApprove = acting === null && status !== 'READY'
   const canReject = acting === null && status !== 'REJECTED'
 

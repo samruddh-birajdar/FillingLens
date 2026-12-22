@@ -51,8 +51,8 @@ export const FINDING_META: Record<FindingKind, { title: string; tone: FindingTon
   math: { title: 'Subtotal and GST do not add up to the total', tone: 'warn', why: 'The extracted figures disagree, so a person should check them against the document.' },
   vendor: { title: 'Vendor is not approved', tone: 'bad', why: 'The vendor is not on the approved list, so the rules rejected this invoice automatically.' },
   gst: { title: 'GST number is invalid', tone: 'bad', why: 'The GST number failed validation, so the rules rejected this invoice automatically.' },
-  'manual-approved': { title: 'Approved manually', tone: 'ok', why: 'A person approved this invoice. That replaced the automatic findings.' },
-  'manual-rejected': { title: 'Rejected manually', tone: 'bad', why: 'A person rejected this invoice. That replaced the automatic findings.' },
+  'manual-approved': { title: 'Approved manually', tone: 'ok', why: 'A person approved this invoice. The rule findings are kept for reference.' },
+  'manual-rejected': { title: 'Rejected manually', tone: 'bad', why: 'A person rejected this invoice. The rule findings are kept for reference.' },
   pass: { title: 'All rule checks passed', tone: 'ok', why: null },
   other: { title: 'Finding', tone: 'dim', why: null },
 }
@@ -98,7 +98,9 @@ export type Summary = {
 
 export function summarize(reasons: unknown): Summary {
   const findings = (Array.isArray(reasons) ? reasons : []).map(r => parseFinding(String(r)))
-  const primary = [...findings].sort((a, b) => PRIORITY.indexOf(a.kind) - PRIORITY.indexOf(b.kind))[0] ?? null
+  // A person's decision settles the invoice, so it outranks the rule findings kept beside it.
+  const decision = findings.find(f => f.kind === 'manual-approved' || f.kind === 'manual-rejected')
+  const primary = decision ?? [...findings].sort((a, b) => PRIORITY.indexOf(a.kind) - PRIORITY.indexOf(b.kind))[0] ?? null
   const t = findings.find((f): f is Extract<Finding, { kind: 'threshold' }> => f.kind === 'threshold')
   return {
     findings,

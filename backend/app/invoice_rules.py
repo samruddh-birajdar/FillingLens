@@ -15,6 +15,16 @@ APPROVED_VENDORS = [
 ]
 THRESHOLD_AMOUNT = Decimal("50000.00") # ₹50,000 INR limit
 
+MANUAL_APPROVED = "Manually approved by user."
+MANUAL_REJECTED = "Manually rejected by user."
+
+def record_decision(reasons: list | None, decision: str) -> list:
+    """
+    Puts the person's latest decision first and keeps what the rules found.
+    """
+    findings = [r for r in (reasons or []) if r not in (MANUAL_APPROVED, MANUAL_REJECTED)]
+    return [decision, *findings]
+
 def evaluate_invoice(data: dict) -> dict:
     """
     Takes extracted invoice data and returns the final status and reasons.

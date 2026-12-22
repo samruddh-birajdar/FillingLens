@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from app.database import SessionLocal
 from app.models.invoice import Invoice, LineItem, InvoiceStatus
 from app.invoice_extractor import extract_invoice_data
-from app.invoice_rules import evaluate_invoice
+from app.invoice_rules import MANUAL_APPROVED, MANUAL_REJECTED, evaluate_invoice, record_decision
 import hashlib
 import uuid
 import os
@@ -128,7 +128,7 @@ def approve_invoice(invoice_id: int):
         if not invoice:
             raise HTTPException(404, "Invoice not found")
         invoice.status = InvoiceStatus.READY
-        invoice.reasons = ["Manually approved by user."]
+        invoice.reasons = record_decision(invoice.reasons, MANUAL_APPROVED)
         db.commit()
         return {"message": "Invoice approved", "id": invoice.id}
     finally:
@@ -143,7 +143,7 @@ def reject_invoice(invoice_id: int):
         if not invoice:
             raise HTTPException(404, "Invoice not found")
         invoice.status = InvoiceStatus.REJECTED
-        invoice.reasons = ["Manually rejected by user."]
+        invoice.reasons = record_decision(invoice.reasons, MANUAL_REJECTED)
         db.commit()
         return {"message": "Invoice rejected", "id": invoice.id}
     finally:
