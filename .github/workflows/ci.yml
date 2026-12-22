@@ -2,7 +2,7 @@ name: FillingLens CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, check/bugs-and-speed ]
   pull_request:
     branches: [ main ]
 
