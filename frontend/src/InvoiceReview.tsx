@@ -11,6 +11,8 @@ import Dashboard from './Dashboard.tsx'
 type Filter = 'ALL' | InvoiceStatus
 type SortKey = 'queue' | 'high' | 'low' | 'vendor'
 
+const PAGE = 50
+
 const SORTS: { key: SortKey; label: string }[] = [
   { key: 'queue', label: 'Newest first' },
   { key: 'high', label: 'Amount: high to low' },
@@ -142,6 +144,12 @@ export default function InvoiceReview() {
     return list
   }, [invoices, filter, query, sort])
 
+  // Only draw one page of rows at a time. Totals and search still cover every invoice.
+  const [limit, setLimit] = useState(PAGE)
+  useEffect(() => setLimit(PAGE), [filter, query, sort])
+  const selectedAt = selected ? visible.findIndex(inv => String(inv.id) === selected) : -1
+  const rows = visible.slice(0, Math.max(limit, selectedAt + 1))
+
   const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
     if (scrolled || !selected || visible.length === 0) return
@@ -196,7 +204,7 @@ export default function InvoiceReview() {
           <section id="register" className="ir-tbl" aria-label="Invoice register" style={{ marginTop: 16, scrollMarginTop: 12 }}>
             <div className="ir-card-h">
               <h2>Invoice register</h2>
-              <span className="mono mute">{visible.length} of {invoices.length} shown</span>
+              <span className="mono mute">{rows.length} of {visible.length} shown</span>
             </div>
             <div className="queue-bar">
               <div className="ftabs" role="group" aria-label="Filter by status">
@@ -218,7 +226,7 @@ export default function InvoiceReview() {
               </div>
             </div>
 
-            <p className="sr-only" aria-live="polite">{`${visible.length} of ${invoices.length} invoices shown`}</p>
+            <p className="sr-only" aria-live="polite">{`${rows.length} of ${visible.length} invoices shown`}</p>
 
             {visible.length === 0 ? (
               <div style={{ padding: '36px 20px' }}>
@@ -240,8 +248,15 @@ export default function InvoiceReview() {
                   <span className="th" aria-hidden />
                 </div>
                 <ul className="ledger" style={{ borderTop: 0 }}>
-                  {visible.map(inv => <Row key={inv.id} inv={inv} selected={String(inv.id) === selected} />)}
+                  {rows.map(inv => <Row key={inv.id} inv={inv} selected={String(inv.id) === selected} />)}
                 </ul>
+                {rows.length < visible.length && (
+                  <div style={{ padding: 16, textAlign: 'center' }}>
+                    <button type="button" className="btn" onClick={() => setLimit(rows.length + PAGE)}>
+                      Show {Math.min(PAGE, visible.length - rows.length)} more
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </section>
