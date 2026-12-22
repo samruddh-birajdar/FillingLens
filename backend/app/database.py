@@ -11,8 +11,6 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL or DATABASE_URL.strip() == "" or DATABASE_URL == "None":
     DATABASE_URL = "postgresql://test:test@localhost:5432/testdb"
 
-print(f"DEBUG: Attempting to connect to: {DATABASE_URL}") # This will show in CI logs
-
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
 

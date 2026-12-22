@@ -2,7 +2,7 @@ from app.database import SessionLocal
 from app.models.chunk import Chunk
 from app.models.filing import Filing
 from app.models.company import Company
-from app.ingestion.embed import embed_texts
+from app.embeddings import embed_texts
 from sqlalchemy import select
 
 def search_chunks(query: str, limit: int = 5):

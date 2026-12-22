@@ -17,9 +17,10 @@ router = APIRouter(
 os.makedirs("uploads", exist_ok=True)
 
 
+# A plain "def" runs in a worker thread, so reading a large PDF does not block other requests.
 @router.post("/upload")
-async def upload_invoice(file: UploadFile = File(...)):
-    contents = await file.read()
+def upload_invoice(file: UploadFile = File(...)):
+    contents = file.file.read()
     
     file_hash = hashlib.md5(contents).hexdigest()
     
@@ -84,7 +85,12 @@ async def upload_invoice(file: UploadFile = File(...)):
 def list_invoices():
     db = SessionLocal()
     try:
-        invoices = db.query(Invoice).order_by(Invoice.id.desc()).all()
+        # Only the columns the list needs, not whole records
+        invoices = (
+            db.query(Invoice.id, Invoice.vendor_name, Invoice.total, Invoice.status, Invoice.reasons)
+            .order_by(Invoice.id.desc())
+            .all()
+        )
         return [
             {
                 "id": inv.id,

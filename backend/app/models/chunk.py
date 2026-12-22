@@ -8,7 +8,7 @@ class Chunk(Base):
     __tablename__ = "chunks"
 
     id = Column(Integer, primary_key=True, index=True)
-    filing_id = Column(Integer, ForeignKey("filings.id"), nullable=False)
+    filing_id = Column(Integer, ForeignKey("filings.id"), nullable=False, index=True)
     content = Column(Text, nullable=False)
     embedding = Column(Vector(384))
 

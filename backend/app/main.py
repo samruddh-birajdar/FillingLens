@@ -1,5 +1,5 @@
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.database import SessionLocal
 from app.models.company import Company
 from app.models.filing import Filing
@@ -8,7 +8,6 @@ from app.models.chat_history import ChatHistory
 from google import genai
 from google.genai import errors
 from openai import OpenAI
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
 import os
@@ -18,19 +17,21 @@ import uuid
 import datetime
 from dotenv import load_dotenv
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import select
 from fastapi.responses import FileResponse
 
-# Add this:
-from fastembed import TextEmbedding
-# Load the model locally when the server starts
+from app.chat_logic import build_answer_prompt, history_key
+from app.embeddings import embed_texts, get_embedder
+from app.ingestion.chunking import split_text
 
-# Add this:
-local_embedder = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+# Load the model when the server starts, so the first question is not slow
+get_embedder()
 
 load_dotenv()
 app = FastAPI()
 
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -49,6 +50,7 @@ groq_client = OpenAI(
 class ChatRequest(BaseModel):
     query: str
     filing_id: int
+    conversation_id: str | None = Field(default=None, max_length=64)
 
 # --- HELPER: Query Rewriter ---
 def rewrite_query(question: str, history: list) -> str:
@@ -89,9 +91,7 @@ def embed_all(chunks: list[str], job: dict) -> list:
     BATCH_SIZE = 100
     for i in range(0, len(chunks), BATCH_SIZE):
         batch = chunks[i : i + BATCH_SIZE]
-        # fastembed returns a generator, so we wrap it in list()
-        batch_embeddings = list(local_embedder.embed(batch))
-        embeddings.extend([e.tolist() for e in batch_embeddings])
+        embeddings.extend(embed_texts(batch))
         job["done"] = len(embeddings)
         print(f"✅ Embedded {len(embeddings)}/{len(chunks)}")
     return embeddings
@@ -99,8 +99,7 @@ def embed_all(chunks: list[str], job: dict) -> list:
 def process_upload(job_id: str, filename: str, text: str):
     job = JOBS[job_id]
     try:
-        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-        chunks = splitter.split_text(text)
+        chunks = split_text(text)
         job["total"] = len(chunks)
         print(f"🧩 {len(chunks)} chunks from {filename}")
 
@@ -167,25 +166,22 @@ def upload_status(job_id: str):
 def chat(request: ChatRequest):
     db = SessionLocal()
     try:
-        # 1. Save user message to history
-        user_msg = ChatHistory(user_id="demo_user", role="user", content=request.query)
-        db.add(user_msg)
-        db.commit()
-
-        # 2. Fetch last 4 messages for context
-        history = db.query(ChatHistory).filter(ChatHistory.user_id == "demo_user").order_by(ChatHistory.id.desc()).limit(4).all()
+        # 1. Fetch the last 4 messages of this conversation, before adding the new one
+        conversation = history_key(request.filing_id, request.conversation_id)
+        history = db.query(ChatHistory).filter(ChatHistory.user_id == conversation).order_by(ChatHistory.id.desc()).limit(4).all()
         history.reverse()
+
+        # 2. Save user message to history
+        db.add(ChatHistory(user_id=conversation, role="user", content=request.query))
 
         # 3. Rewrite query if there is history
         search_query = request.query
-        if len(history) > 1:
+        if history:
             search_query = rewrite_query(request.query, history)
-            print(f"🔄 Rewritten Query: {search_query}")
 
-        
         # 4. Vector search using the rewritten query (Local CPU Embedding)
         
-        query_embedding = list(local_embedder.embed([search_query]))[0].tolist()
+        query_embedding = embed_texts([search_query])[0]
         
         stmt = (
             select(Chunk)
@@ -197,14 +193,7 @@ def chat(request: ChatRequest):
         
         context = "\n\n".join([c.content for c in chunks])
         
-        prompt = f"""You are a helpful financial assistant. Use the following context from a document to answer the user's question. 
-If the answer is not in the context, say "I cannot find the answer in the provided document."
-
-Context:
-{context}
-
-Question: {request.query}
-Answer:"""
+        prompt = build_answer_prompt(context, search_query)
 
         # 5. Generate Answer with Groq
         response = groq_client.chat.completions.create(
@@ -226,6 +215,9 @@ If the Answer is supported, reply with exactly: "PASSED".
 Source Text:
 {context}
 
+Question:
+{search_query}
+
 Answer:
 {answer}
 """
@@ -243,7 +235,7 @@ Answer:
                 print("✅ Validator passed. Answer is grounded.")
 
         # 7. Save AI response to history
-        ai_msg = ChatHistory(user_id="demo_user", role="assistant", content=answer)
+        ai_msg = ChatHistory(user_id=conversation, role="assistant", content=answer)
         db.add(ai_msg)
         db.commit()
 
@@ -284,7 +276,10 @@ def delete_document(filing_id: int):
         # 2. Delete all chunks associated with this filing
         db.query(Chunk).filter(Chunk.filing_id == filing_id).delete()
         
-        # 3. Delete the filing record itself
+        # 3. Delete the saved chats about this document
+        db.query(ChatHistory).filter(ChatHistory.user_id.startswith(history_key(filing_id, "x")[:-1], autoescape=True)).delete(synchronize_session=False)
+
+        # 4. Delete the filing record itself
         db.delete(filing)
         db.commit()
         

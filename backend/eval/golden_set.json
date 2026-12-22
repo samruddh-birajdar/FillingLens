@@ -1,17 +1,22 @@
 [
-  {
-    "question": "What was the total net sales in fiscal 2023?",
-    "expected_chunk_ids": [174, 213],
-    "expected_answer_keywords": ["383,285"]
-  },
-  {
-    "question": "What are the main risks related to the supply chain?",
-    "expected_chunk_ids": [108, 109, 66, 80],
-    "expected_answer_keywords": ["supply", "disruptions"]
-  },
-  {
-    "question": "How did services revenue change?",
-    "expected_chunk_ids": [213, 174],
-    "expected_answer_keywords": ["Services"]
-  }
+  {"question": "What was Apple's total net sales in fiscal 2023?", "evidence": ["Total net sales", "383,285"], "expected_answer_keywords": ["383"]},
+  {"question": "How much were iPhone net sales in 2023?", "evidence": ["iPhone", "200,583"], "expected_answer_keywords": ["200"]},
+  {"question": "How much revenue came from Services in 2023?", "evidence": ["Services", "85,200"], "expected_answer_keywords": ["85"]},
+  {"question": "How much did Apple spend on research and development in 2023?", "evidence": ["Research and development", "29,915"], "expected_answer_keywords": ["29"]},
+  {"question": "What was Apple's net income in 2023?", "evidence": ["Net income", "96,995"], "expected_answer_keywords": ["96"]},
+  {"question": "What were diluted earnings per share in 2023?", "evidence": ["Diluted", "6.13"], "expected_answer_keywords": ["6.13"]},
+  {"question": "How many full-time equivalent employees did Apple have?", "evidence": ["161,000 full-time equivalent"], "expected_answer_keywords": ["161,000"]},
+  {"question": "Where is Apple's headquarters?", "evidence": ["headquarters is located in Cupertino"], "expected_answer_keywords": ["Cupertino"]},
+  {"question": "When does Apple's fiscal year end?", "evidence": ["last Saturday of September"], "expected_answer_keywords": ["last Saturday"]},
+  {"question": "What are Apple's reportable segments?", "evidence": ["reportable segments consist of"], "expected_answer_keywords": ["Americas", "Japan"]},
+  {"question": "How many shareholders of record were there?", "evidence": ["23,763 shareholders of record"], "expected_answer_keywords": ["23,763"]},
+  {"question": "How many shares of common stock were outstanding in October 2023?", "evidence": ["15,552,752,000"], "expected_answer_keywords": ["15,552,752,000"]},
+  {"question": "Who is Apple's auditor and since when?", "evidence": ["auditor since 2009"], "expected_answer_keywords": ["Ernst", "2009"]},
+  {"question": "In which countries are Apple's manufacturing partners mainly located?", "evidence": ["outsourcing partners located primarily in"], "expected_answer_keywords": ["China", "India"]},
+  {"question": "What was the total of gross unrecognized tax benefits at the end of fiscal 2023?", "evidence": ["gross unrecognized tax benefits was $ 19.5 billion"], "expected_answer_keywords": ["19.5"]},
+  {"question": "What is the Epic Games lawsuit about?", "evidence": ["Epic Games, Inc.", "filed a lawsuit"], "expected_answer_keywords": ["App Store"]},
+  {"question": "By when must Apple comply with the EU Digital Markets Act?", "evidence": ["Digital Markets Act", "March 2024"], "expected_answer_keywords": ["March 2024"]},
+  {"question": "Why did net sales in the Americas fall in 2023?", "evidence": ["Americas net sales decreased 4%"], "expected_answer_keywords": ["iPhone", "Mac"]},
+  {"question": "On which stock exchange is Apple listed and under what symbol?", "evidence": ["Nasdaq Stock Market LLC under the symbol AAPL"], "expected_answer_keywords": ["Nasdaq", "AAPL"]},
+  {"question": "How does a weaker foreign currency affect Apple?", "evidence": ["weakening of foreign currencies"], "expected_answer_keywords": ["dollar"]}
 ]
