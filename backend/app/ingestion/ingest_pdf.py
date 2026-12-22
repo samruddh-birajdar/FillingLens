@@ -1,12 +1,12 @@
 import sys
 from pathlib import Path
 from pypdf import PdfReader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.database import SessionLocal
 from app.models.company import Company
 from app.models.filing import Filing
 from app.models.chunk import Chunk
-from app.ingestion.embed import embed_texts
+from app.embeddings import embed_texts
+from app.ingestion.chunking import split_text
 from datetime import date
 
 from bs4 import BeautifulSoup
@@ -26,8 +26,7 @@ def main(pdf_path: str):
     path = Path(pdf_path)
     text = extract_text(path)
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-    chunks = splitter.split_text(text)
+    chunks = split_text(text)
     print(f"Extracted {len(chunks)} chunks")
 
     embeddings = embed_texts(chunks)

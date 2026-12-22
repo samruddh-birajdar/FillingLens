@@ -270,6 +270,9 @@ export default function Chat({ session }: { session: Session }) {
   const dragDepth = useRef(0)
 
   const chats = useRef<Record<number, ChatMessage[]>>({})
+  // One id per document chat. The backend uses it to keep each conversation's memory separate.
+  const conversations = useRef<Record<number, string>>({})
+  const conversationId = (docId: number) => (conversations.current[docId] ??= crypto.randomUUID())
   const abortRef = useRef<AbortController | null>(null)
   const pendingQuery = useRef('')
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -370,6 +373,7 @@ export default function Chat({ session }: { session: Session }) {
   const newChat = () => {
     setDrawerOpen(false)
     cancelInflight()
+    if (activeDoc) delete conversations.current[activeDoc.id]
     setMessages([])
     setToast('New chat started.')
     composerRef.current?.focus()
@@ -390,6 +394,7 @@ export default function Chat({ session }: { session: Session }) {
       const res = await fetch(`${API}/documents/${doc.id}`, { method: 'DELETE', headers: authHeaders() })
       if (!res.ok) throw new Error('Failed to delete')
       delete chats.current[doc.id]
+      delete conversations.current[doc.id]
       const rest = docs.filter(d => d.id !== doc.id)
       setDocs(rest)
       if (live.current.activeDoc?.id === doc.id) {
@@ -492,7 +497,7 @@ export default function Chat({ session }: { session: Session }) {
       const res = await fetch(`${API}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ query: q, filing_id: activeDoc.id }),
+        body: JSON.stringify({ query: q, filing_id: activeDoc.id, conversation_id: conversationId(activeDoc.id) }),
         signal: ctrl.signal,
       })
       if (!res.ok) return fail(`The server returned an error (${res.status}).`)
